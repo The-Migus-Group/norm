@@ -17,11 +17,19 @@
     "TENANT_NAME": "replace-with-display-name",
     "ENTITY_COLLECTIONS_JSON": "{}",
     "MEMBER_API_ORIGIN": "https://api.example.invalid",
+    "PUBLIC_APP_ORIGIN": "https://app.example.invalid",
     "SESSION_ACCESS_SECONDS": "900",
     "SESSION_REFRESH_SECONDS": "2592000",
     "SESSION_IDLE_SECONDS": "43200",
     "SESSION_MAX_SECONDS": "604800",
     "ALLOWED_ORIGINS": "replace-with-allowed-app-origin"
+  },
+  "secrets": {
+    "required": [
+      "INTERNAL_IDENTITY_SECRET",
+      "TURNSTILE_SECRET",
+      "PERSON_ACTION_SECRET"
+    ]
   },
   "d1_databases": [
     {
@@ -29,12 +37,6 @@
       "database_name": "replace-with-member-database-name",
       "database_id": "replace-with-member-database-id",
       "migrations_dir": "./replace-with-extracted-norm-api/migrations"
-    }
-  ],
-  "services": [
-    {
-      "binding": "IDP_FETCHER",
-      "service": "replace-with-idp-worker-name"
     }
   ],
   "ratelimits": [
@@ -52,6 +54,16 @@
       "name": "CONTACT_RATE_LIMIT",
       "namespace_id": "replace-with-contact-rate-limit-id",
       "simple": { "limit": 5, "period": 60 }
+    },
+    {
+      "name": "AUDIENCE_RATE_LIMIT",
+      "namespace_id": "replace-with-audience-rate-limit-id",
+      "simple": { "limit": 5, "period": 60 }
+    },
+    {
+      "name": "STRIPE_WEBHOOK_RATE_LIMIT",
+      "namespace_id": "replace-with-stripe-webhook-rate-limit-id",
+      "simple": { "limit": 300, "period": 60 }
     }
   ],
   "triggers": {
@@ -68,7 +80,12 @@
     "head_sampling_rate": 1,
     "logs": {
       "enabled": true,
+      "head_sampling_rate": 1,
       "invocation_logs": true
+    },
+    "traces": {
+      "enabled": true,
+      "head_sampling_rate": 1
     }
   }
 }

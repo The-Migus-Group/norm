@@ -8,3 +8,4 @@ dist/
 coverage/
 artifacts/
 release-artifacts/
+.norm-self-host/

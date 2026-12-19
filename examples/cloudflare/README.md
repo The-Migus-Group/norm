@@ -1,21 +1,41 @@
-# Norm Cloudflare release artifact
+# Norm Cloudflare self-host configuration
 
-This directory is copied into each IdP and membership API release archive.
+From a Norm source checkout, initialize the ignored
+`.norm-self-host/deployment.json` from
+[`deployment.example.json`](deployment.example.json), replace every placeholder,
+then run:
 
-1. Verify `SHA256SUMS` and `release-manifest.json` before extracting Worker
-   archives.
-2. Copy `idp.wrangler.jsonc.example` or `api.wrangler.jsonc.example` to a
-   deployment-owned location and remove the `.example` suffix.
-3. Replace every `replace-with-*` value and every `.invalid` origin. Production
-   placeholders intentionally fail closed at runtime.
-4. Keep `IDP_ISSUER` and `APP_ORIGIN` on the same canonical HTTPS origin.
-5. Update `main`, `assets.directory`, and `migrations_dir` to point at the
-   verified extracted artifact.
-6. Store the secret names in `.env.example` with Wrangler. Do not put secret
-   values in the Wrangler configuration or source control.
-7. Apply the included D1 migrations, deploy with native Wrangler, and verify
-   health, discovery, JWKS, and the protected membership endpoint.
+```bash
+pnpm selfhost:init
+pnpm selfhost:render \
+  --input=.norm-self-host/deployment.json \
+  --output=.norm-self-host
 
-Set `BUILD_VERSION` to the exact `normVersion` in the verified release manifest.
-Use the exact `minimumCompatibilityDate` or a newer supported date and a
-Wrangler version at or above `minimumWrangler`.
+pnpm selfhost:check \
+  --input=.norm-self-host/deployment.json \
+  --output=.norm-self-host
+```
+
+The renderer uses the IdP and membership API templates in this directory to
+produce complete first-deploy Wrangler files. It:
+
+- points `main`, assets, and migrations at the built source packages;
+- writes all six IdP and five API rate-limit bindings;
+- includes current audience and Stripe bindings;
+- declares required secret names;
+- enables logs and traces;
+- omits circular service bindings so both Workers can be deployed for the
+  first time.
+
+The complete resource, secret, migration, bootstrap, deployment, and
+verification procedure is in
+[`../../docs/self-hosting-cloudflare.md`](../../docs/self-hosting-cloudflare.md).
+
+This directory is copied into the runtime release archives. Release-only
+operators may copy the Wrangler templates directly and resolve paths from
+`release-manifest.json`. Source-checkout operators should use the renderer to
+avoid template drift.
+
+Keep generated configs and secret files outside Git. Replace every
+`replace-with-*` value and every `.invalid` origin. Never put secret values in
+Wrangler `vars` or commit them to `deployment.json`.

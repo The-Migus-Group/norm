@@ -16,10 +16,31 @@ pnpm install
 pnpm verify
 ```
 
-The deployable package is [`packages/idp`](packages/idp). Start with its
-[README](packages/idp/README.md), then review the package
+The deployable runtime is split into the [`IdP`](packages/idp) and
+[`membership API`](packages/member-api). The [`application SDK`](packages/app-sdk)
+is the browser/application integration package. Start with the IdP
+[README](packages/idp/README.md), then review the
 [self-hosting Cloudflare guide](docs/self-hosting-cloudflare.md) before
 configuring a staging or production deployment.
+
+## Deploy your own
+
+The public project contains a complete single-deployment Cloudflare path:
+
+```bash
+pnpm install --frozen-lockfile
+pnpm build
+pnpm selfhost:init
+pnpm selfhost:render \
+  --input=.norm-self-host/deployment.json \
+  --output=.norm-self-host
+```
+
+The renderer creates both Wrangler files from one deployment input. The
+[self-hosting guide](docs/self-hosting-cloudflare.md) then covers D1 and Queue
+creation, secret upload, migrations, public OIDC client creation, first
+operator bootstrap, deploy, and live verification. No `norm-cloud` package or
+tenant manifest is required.
 
 Verified release archives include the IdP, membership API, and installable SDK.
 The release workflow publishes a versioned manifest, checksums, and CycloneDX

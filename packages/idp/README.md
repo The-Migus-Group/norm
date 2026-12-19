@@ -41,6 +41,12 @@ in CI, require the exact target environment twice, and never target Wrangler's
 local D1 state. Confidential-client seeding requires an interactive TTY and
 displays the generated secret exactly once.
 
+For a complete self-host bootstrap, use the root
+`pnpm selfhost:seed-operator` command described in the
+[self-hosting guide](../../docs/self-hosting-cloudflare.md). It seeds the
+IdP identity, then the corresponding first active membership. Re-running it
+for the same operator updates that bootstrap state idempotently.
+
 ```bash
 pnpm --filter @the-migus-group/norm-idp seed:user \
   --email=person@example.com \
@@ -49,8 +55,10 @@ pnpm --filter @the-migus-group/norm-idp seed:user \
   --confirm-environment=staging
 
 pnpm --filter @the-migus-group/norm-idp seed:client \
+  --public-client \
   --client-id=staging-oidc-client \
-  --redirect-uri=https://supabase.example/callback \
+  --redirect-uris-json='["https://app.example/callback"]' \
+  --resource=https://api.example \
   --environment=staging \
   --confirm-environment=staging
 ```

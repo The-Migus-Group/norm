@@ -7,6 +7,8 @@ description: Review Norm changes for security and hardening defects
 
 Use this skill for authentication, authorization, OAuth/OIDC, cookies, passkeys,
 secrets, D1, WAF, rate limiting, deployment, logging, and tenant-manifest changes.
+The runtime also accepts public deployment configuration; do not assume a
+managed tenant manifest exists.
 
 ## Review
 
@@ -16,7 +18,8 @@ secrets, D1, WAF, rate limiting, deployment, logging, and tenant-manifest change
 4. Check parameterized SQL, user or tenant ownership, disabled-user handling, and replay protection.
 5. Check body limits, content types, CORS/CSRF, cookies, cache headers, and browser security headers.
 6. Check secret handling and structured log redaction.
-7. Check Cloudflare bindings and deployment configuration against the external tenant manifest.
+7. Check Cloudflare bindings and deployment configuration against the selected
+   public self-host input or managed manifest.
 
 ## Evidence
 

@@ -1,234 +1,439 @@
 # Self-host Norm on Cloudflare
 
-Norm publishes a source-complete workspace and verified runtime archives. A
-self-hosting operator needs no tenant manifest and no `norm-cloud` package.
-Production provisioning and approvals remain the operator's responsibility.
+Norm is a complete public Cloudflare runtime, not a client of `norm-cloud`.
+A clean checkout can build the IdP, membership API, browser assets, and SDK
+without a tenant manifest, private package, or managed-service credential.
+
+This guide is the supported single-deployment path. `norm-cloud` remains a
+private multi-tenant control plane for managed operators, approvals, release
+policy, and customer policy. It is not a prerequisite for self-hosting.
+
+## Canonical deployment
+
+The simple public deployment uses:
+
+- one IdP Worker and one membership API Worker;
+- one D1 database per Worker;
+- one email Queue and one dead-letter Queue;
+- six IdP and five membership API rate-limit namespace IDs;
+- two HTTPS custom domains under a Cloudflare zone;
+- the public Norm OIDC client and browser application callback;
+- SendGrid for passwordless email delivery;
+- Turnstile for contact and audience submissions;
+- `wrangler` for migrations, secret upload, deployment, and verification.
+
+Norm supplies the identity and application API runtime plus the browser SDK; it
+does not supply your application UI. The application origin and exact callback
+URI must point to an app that uses the Norm SDK or implements the documented
+OIDC/DPoP contract.
+
+The first deployment intentionally uses public HTTPS fetches between the two
+Workers. Do not add circular service bindings until both Workers already exist;
+service bindings are an optional managed optimization, not a bootstrap
+requirement.
+
+The command examples use a POSIX shell. On PowerShell, replace `\` line
+continuations with a backtick and assign the environment values with
+`$env:NAME = "value"`.
+
+Rate-limit namespace IDs are account-unique positive integers declared directly
+in Wrangler configuration. They do not have a separate create command.
 
 ## Prerequisites
 
 - Node.js 22 or later;
 - pnpm 10;
-- Wrangler at or above the `minimumWrangler` value in the release manifest;
-- a Cloudflare account on which you can create Workers, D1 databases, Queues,
-  rate-limit namespaces, secrets, and custom domains;
-- HTTPS origins for the IdP, membership API, and browser application;
-- an email provider and verified sender domain if magic links are enabled.
+- a Cloudflare account with permission to manage Workers, D1, Queues, Worker
+  routes/custom domains, and secrets;
+- an active Cloudflare zone containing the IdP and membership API hostnames;
+- an HTTPS browser application origin and exact callback URI;
+- a SendGrid account, verified sender, API key, and signed Event Webhook
+  public key;
+- a Turnstile widget whose allowed hostname includes the browser application
+  origin.
 
-The IdP and membership API are separate Workers and separate D1 databases.
-Deploy one isolated pair for each trust domain.
-
-## Choose source or release artifacts
-
-From source, install and build:
+Log Wrangler in once:
 
 ```bash
+pnpm exec wrangler login
+pnpm exec wrangler whoami
+```
+
+Record the selected Cloudflare account ID. Do not put account IDs, D1 IDs,
+domains, callbacks, or secret values into tracked Norm source.
+
+## 1. Build from a clean checkout
+
+```bash
+git clone https://github.com/The-Migus-Group/norm.git
+cd norm
 pnpm install --frozen-lockfile
-pnpm verify
+pnpm build
 ```
 
-For a release:
+`pnpm verify` runs the complete public quality gate. It is recommended before
+production deployment but is not a substitute for the deployment checks below.
 
-1. download the three `norm-*.tar.gz` archives,
-   `release-manifest.json`, `sbom.cdx.json`, and `SHA256SUMS`;
-2. validate `SHA256SUMS`;
-3. run the Norm manifest verifier or inspect the documented manifest contract;
-4. extract each archive into its own directory.
+## 2. Create Cloudflare resources
 
-The SDK archive uses the standard npm `package/` wrapper and can be installed
-directly:
+Choose names that do not collide with another deployment in the account.
 
 ```bash
-pnpm add ./norm-sdk-X.Y.Z.tar.gz
+pnpm exec wrangler d1 create norm-example-idp
+pnpm exec wrangler d1 create norm-example-member-api
+pnpm exec wrangler queues create norm-example-magic-link-email
+pnpm exec wrangler queues create norm-example-magic-link-email-dlq
 ```
 
-Replace `X.Y.Z` with the version in the manifest.
+Record both D1 database UUIDs from the `d1 create` output. The Queue consumer
+and producer are attached by the IdP configuration during deployment; no
+separate `queues consumer add` command is required.
 
-The manifest is authoritative for:
+Choose one positive integer as `rateLimitNamespaceBase`. Reserve its range
+through `base + 14` for this deployment:
 
-- exact `normVersion` and source commit;
-- Worker entry points, migration directories, and browser assets;
-- SDK JavaScript and declaration entry points;
-- archive sizes and SHA-256 values;
-- minimum Wrangler and Worker compatibility versions;
-- earliest supported IdP and membership migrations.
-
-Do not infer archive paths from this repository's layout. Consumers must
-resolve paths from the manifest.
-
-## Create Cloudflare resources
-
-Create the following non-secret resources before deployment:
-
-| Runtime | Required resources |
+| Offsets | Bindings |
 | --- | --- |
-| IdP | D1 database, two email Queues, six rate-limit namespaces, custom domain, OIDC client, passkey RP hostname |
-| Membership API | D1 database, three rate-limit namespaces, custom domain |
-| Shared | Worker names, issuer/client callback values, service bindings when Workers are co-located |
+| `+0` through `+5` | IdP rate limits |
+| `+10` through `+14` | membership API rate limits |
 
-Use native Cloudflare or Wrangler commands to create resources. Record the
-generated database and namespace IDs only in your private deployment-owned
-configuration.
+Do not reuse this range in another deployment in the same Cloudflare account.
 
-The queue names and D1 binding names in the example are not source constants:
-replace them with the resources you created. Do not copy Cloudflare account
-IDs, D1 IDs, issuer domains, or callbacks into Norm source.
+## 3. Render deployment-owned Wrangler configuration
 
-## Prepare Wrangler configuration
+Copy the source-only deployment input into the ignored self-host directory:
 
-Copy and rename one configuration per Worker:
+```bash
+pnpm selfhost:init
+```
+
+Use `-- --overwrite` only when intentionally replacing an existing ignored
+input.
+
+Edit `.norm-self-host/deployment.json` and replace every placeholder:
+
+- `accountId`;
+- D1 names and UUIDs;
+- Worker names;
+- Queue names;
+- IdP and API HTTPS origins;
+- canonical browser application origin;
+- exact redirect URIs;
+- public OIDC client ID;
+- tenant ID/display name;
+- sender address.
+
+`idp.issuer` and the application API origins must be canonical HTTPS origins
+without path, query, fragment, username, or password. Every redirect URI's
+origin must appear in the application origin allowlist.
+
+Render and validate both Worker configurations:
+
+```bash
+pnpm selfhost:render \
+  --input=.norm-self-host/deployment.json \
+  --output=.norm-self-host
+
+pnpm selfhost:check \
+  --input=.norm-self-host/deployment.json \
+  --output=.norm-self-host
+```
+
+The renderer fails on placeholders, drift, invalid origins, and missing build
+outputs. Re-run it with `--overwrite` after an intentional input change.
+
+The generated files are:
+
+- `.norm-self-host/idp.wrangler.jsonc`;
+- `.norm-self-host/member-api.wrangler.jsonc`.
+
+They are deployment-owned and ignored by Git.
+
+For a release archive instead of a source checkout, verify `SHA256SUMS` and
+`release-manifest.json`, extract the IdP/API archives, copy the included
+`config/*.wrangler.jsonc.example` files, and set their `main`, migration, and
+asset paths from the manifest. A source checkout at the same tag can verify the
+downloaded assets with:
+
+```bash
+pnpm release:verify \
+  --directory=.norm-self-host/release \
+  --source-commit=<exact-40-or-64-character-tag-commit>
+```
+
+Do not guess paths from the source layout.
+The release archives contain runtime, migrations, templates, and deployment
+input. The root build/render/bootstrap scripts remain in the source repository;
+run them from a checkout at the matching tag when using release-only Worker
+artifacts.
+
+## 4. Prepare secrets
+
+Create two ignored files:
 
 ```text
-examples/cloudflare/idp.wrangler.jsonc.example
-examples/cloudflare/api.wrangler.jsonc.example
-examples/cloudflare/.env.example
+.norm-self-host/idp.secrets.env
+.norm-self-host/member-api.secrets.env
 ```
 
-For each file:
+The IdP file contains:
 
-1. replace every `replace-with-*` value;
-2. replace every `.invalid` origin;
-3. set `main`, `assets.directory`, and `migrations_dir` to the extracted
-   archive paths;
-4. set `BUILD_VERSION` to the manifest's exact `normVersion`;
-5. use the manifest's `minimumCompatibilityDate` or a newer supported date;
-6. configure the Worker names, D1 IDs, Queue names, rate-limit namespaces,
-   account ID, and custom-domain routes.
+```text
+BETTER_AUTH_SECRET=<at least 32 random bytes>
+SENDGRID_API_KEY=<SendGrid API key>
+SENDGRID_EVENT_WEBHOOK_PUBLIC_KEY=<one-line PEM public-key body>
+INTERNAL_IDENTITY_SECRET=<at least 32 random bytes>
+```
 
-`IDP_ISSUER` and `APP_ORIGIN` must be the same canonical HTTPS origin with no
-path, query, fragment, username, or password. `WEB_ORIGINS` is the
-comma-separated browser origin allowlist.
+The membership API file contains:
 
-The IdP configuration must provide:
+```text
+INTERNAL_IDENTITY_SECRET=<same value as IdP>
+TURNSTILE_SECRET=<Turnstile secret key>
+PERSON_ACTION_SECRET=<at least 32 random bytes>
+```
 
-- the `DB` and `ASSETS` bindings;
-- six named rate-limit bindings;
-- the `EMAIL_QUEUE` producer and Queue consumer;
-- optional `MEMBER_API` service binding when `/v1/*` is served by the IdP;
-- the daily signing-key rotation cron.
+Optional values:
 
-The membership API configuration must provide:
+- `BETTER_AUTH_SECRETS`: comma-separated versioned overlap secrets in
+  `version:value` form for non-destructive key rotation;
+- `SCIM_BEARER_TOKEN`: enables SCIM service authentication;
+- `STRIPE_WEBHOOK_SECRET`: enables Stripe webhook signature verification.
 
-- the `APP_DB` binding;
-- three named rate-limit bindings;
-- optional `IDP_FETCHER` service binding;
-- outbox and cleanup crons.
+Do not put these values in `deployment.json`, Wrangler `vars`, command-line
+arguments, or Git. The generated configuration declares required secret names,
+so the initial deploy fails rather than uploading an incomplete Worker.
 
-## Store secrets
-
-The names in `.env.example` are exhaustive for the example deployment.
-Store values with Wrangler rather than in configuration:
+Dry-run both complete package builds before applying remote migrations:
 
 ```bash
-pnpm exec wrangler secret put BETTER_AUTH_SECRET --config ./idp.wrangler.jsonc
-pnpm exec wrangler secret put BETTER_AUTH_SECRETS --config ./idp.wrangler.jsonc
-pnpm exec wrangler secret put SENDGRID_API_KEY --config ./idp.wrangler.jsonc
-pnpm exec wrangler secret put SENDGRID_EVENT_WEBHOOK_PUBLIC_KEY --config ./idp.wrangler.jsonc
-pnpm exec wrangler secret put INTERNAL_IDENTITY_SECRET --config ./idp.wrangler.jsonc
+pnpm exec wrangler deploy --dry-run \
+  --config .norm-self-host/member-api.wrangler.jsonc \
+  --secrets-file .norm-self-host/member-api.secrets.env
 
-pnpm exec wrangler secret put INTERNAL_IDENTITY_SECRET --config ./api.wrangler.jsonc
-pnpm exec wrangler secret put SCIM_BEARER_TOKEN --config ./api.wrangler.jsonc
-pnpm exec wrangler secret put TURNSTILE_SECRET --config ./api.wrangler.jsonc
+pnpm exec wrangler deploy --dry-run \
+  --config .norm-self-host/idp.wrangler.jsonc \
+  --secrets-file .norm-self-host/idp.secrets.env
 ```
 
-`BETTER_AUTH_SECRETS` is optional unless key material is being overlapped for
-rotation. `SCIM_BEARER_TOKEN` and `TURNSTILE_SECRET` are required only when
-those features are enabled. The `INTERNAL_IDENTITY_SECRET` value must be
-identical on the IdP and membership API.
-
-Never put secret values in a Wrangler file or in the Worker variables object.
-
-## Apply migrations
-
-From either an extracted release or the source workspace, apply the checked-in
-migrations with native Wrangler:
+## 5. Apply migrations
 
 ```bash
 pnpm exec wrangler d1 migrations apply <idp-database-name> \
-  --config ./idp.wrangler.jsonc \
+  --config .norm-self-host/idp.wrangler.jsonc \
   --remote
 
 pnpm exec wrangler d1 migrations apply <member-database-name> \
-  --config ./api.wrangler.jsonc \
+  --config .norm-self-host/member-api.wrangler.jsonc \
   --remote
 ```
 
-The manifest's migration baseline is the earliest supported state. D1
-migrations must remain forward-compatible; review new SQL before applying it
-to an existing database.
+Migrations are forward-only and baseline-controlled by
+`release-manifest.json`. Review new SQL before upgrading an existing database.
 
-Create the OIDC public client, protected API resource, and initial operator
-identity only after the IdP migrations are applied. Production client values
-must use exact callback and post-logout redirect URIs. Source-tree seeding
-helpers are guarded by explicit environment confirmation and operator
-credentials, but secret or identity values must never be added to the release
-configuration.
+## 6. Seed the public OIDC client and first operator
 
-## Build and deploy
-
-When deploying from source:
+The remote seed tools are public, single-deployment commands. Set non-secret
+D1 identifiers and the Cloudflare API token in the process environment:
 
 ```bash
-pnpm build
-pnpm deploy:idp -- ./idp.wrangler.jsonc
-pnpm deploy:api -- ./api.wrangler.jsonc
+export CLOUDFLARE_ACCOUNT_ID=<32-character-account-id>
+export IDP_D1_DATABASE_ID=<idp-database-uuid>
+export MEMBER_D1_DATABASE_ID=<member-database-uuid>
+export CLOUDFLARE_API_TOKEN=<D1-edit-token>
 ```
 
-When deploying an extracted release without the Norm source checkout, invoke
-Wrangler directly:
+PowerShell:
+
+```powershell
+$env:CLOUDFLARE_ACCOUNT_ID = "<32-character-account-id>"
+$env:IDP_D1_DATABASE_ID = "<idp-database-uuid>"
+$env:MEMBER_D1_DATABASE_ID = "<member-database-uuid>"
+$env:CLOUDFLARE_API_TOKEN = "<D1-edit-token>"
+```
+
+Configure the public PKCE client and protected membership resource:
 
 ```bash
-pnpm exec wrangler deploy --config ./idp.wrangler.jsonc
-pnpm exec wrangler deploy --config ./api.wrangler.jsonc
+pnpm --filter @the-migus-group/norm-idp seed:client \
+  --public-client \
+  --client-id=<oidc-client-id> \
+  --client-name="Example Norm" \
+  --email-from-name="Example Norm" \
+  --redirect-uris-json='["https://app.example.com/auth/callback"]' \
+  --resource=https://api.example.com \
+  --environment=production \
+  --confirm-environment=production
 ```
 
-These commands upload the configured immutable Worker content. They do not
-provision resources, resolve tenants, configure WAF policy, alter DNS, or fetch
-credentials.
+The redirect list must match the application configuration. The protected API
+resource is the `memberApi.origin` value, even when the application only calls
+the SDK through one browser origin.
 
-## Verify the deployment
-
-Verify IdP health, discovery, and JWKS:
+Bootstrap one active human operator:
 
 ```bash
-curl --fail https://idp.example/healthz
-curl --fail https://idp.example/.well-known/openid-configuration
-curl --fail https://idp.example/api/auth/jwks
+pnpm selfhost:seed-operator \
+  --issuer=https://idp.example.com \
+  --email=operator@example.com \
+  --name="Initial Operator" \
+  --environment=production \
+  --confirm-environment=production
 ```
 
-Verify the membership API health and authentication boundary:
+This is a one-time bootstrap gate, but is idempotent for the same operator: it
+creates/reuses the IdP identity and upserts that human membership with `member`,
+`tenant_admin`, and `tenant_contact`. It refuses to create another initial
+administrator after a different active human tenant administrator exists.
+Later users can be provisioned through the Norm APIs or your own operator
+process.
+
+Configure the application client with the same values used above:
+
+- issuer: `https://idp.example.com`;
+- public client ID: `<oidc-client-id>`;
+- API resource/origin: `https://api.example.com`;
+- callback: `https://app.example.com/auth/callback`;
+- allowed application origins: the values in `deployment.application`.
+
+The installable browser SDK and examples are in [`packages/app-sdk`](../packages/app-sdk)
+and in the SDK release archive.
+
+## 7. Deploy
+
+Deploy the membership API, then the IdP. Upload the secret files alongside the
+code so the first live version is complete:
 
 ```bash
-curl --fail https://api.example/healthz
-curl -i https://api.example/v1/membership/me
+pnpm deploy:api -- \
+  .norm-self-host/member-api.wrangler.jsonc \
+  --secrets-file .norm-self-host/member-api.secrets.env
+
+pnpm deploy:idp -- \
+  .norm-self-host/idp.wrangler.jsonc \
+  --secrets-file .norm-self-host/idp.secrets.env
 ```
 
-The protected membership request must return `401`, disable caching, and
-never return membership data without a valid DPoP-bound resource token.
+The custom-domain routes are attached during these deployments. The IdP and
+member API use normal HTTPS fetches for inter-Worker calls in this first-deploy
+profile, avoiding the circular service-binding bootstrap problem.
 
-From a source checkout, the equivalent release checks are:
+To keep later secret updates versioned with code, continue supplying the same
+ignored secret files during deploy. `wrangler secret put` is also supported, but
+it creates and immediately deploys a Worker version.
+
+## 8. Configure external providers
+
+SendGrid:
+
+- verify the sender used by `MAIL_FROM`;
+- configure the signed Event Webhook URL at
+  `https://<idp-host>/api/email-events/sendgrid`;
+- use the corresponding Event Webhook public key in the IdP secret file.
+
+Turnstile:
+
+- allow the browser application hostnames;
+- use the widget's secret in the membership API Worker;
+- keep the public contact action `contact` separate from the audience action
+  `audience`.
+
+Stripe is optional:
+
+- configure `POST https://<api-host>/webhooks/stripe`;
+- set `STRIPE_WEBHOOK_SECRET`;
+- keep the generated `STRIPE_WEBHOOK_RATE_LIMIT` binding.
+
+## 9. Verify the deployment
+
+Run all three deployment checks:
 
 ```bash
 pnpm verify:idp:deployment \
-  --issuer=https://idp.example \
+  --issuer=https://idp.example.com \
   --environment=production \
-  --build-version=X.Y.Z
+  --build-version=<normVersion>
 
 pnpm verify:member-api:deployment \
-  --origin=https://api.example \
+  --origin=https://api.example.com \
   --environment=production \
-  --build-version=X.Y.Z \
+  --build-version=<normVersion>
+
+pnpm verify:member-api:deployment \
+  --origin=https://api.example.com \
+  --environment=production \
+  --build-version=<normVersion> \
   --require-auth
 ```
 
-Replace all example origins and versions with the verified deployment values.
+For a source checkout, the build version is:
 
-## Rollback and recovery
+```bash
+node -p "require('./package.json').version"
+```
 
-Keep the release manifest, `SHA256SUMS`, configuration digest, and uploaded
-Worker version together. A rollback must select an attested previously deployed
-Worker version and verify the live endpoints after promotion. Database rollback
-is separate: only roll back runtime content when the older code is compatible
-with the current D1 schema.
+For a release archive, use the exact `normVersion` from
+`release-manifest.json`.
 
-Back up D1 through approved Cloudflare procedures and test restoration in an
-isolated database before treating a backup as recoverable.
+The IdP verification checks health, discovery, JWKS, HSTS, CSP, and the exact
+build marker. The membership verification checks the health marker, a protected
+`401` boundary, and `Cache-Control: no-store`.
+
+Also verify:
+
+```bash
+curl --fail https://idp.example.com/healthz
+curl --fail https://idp.example.com/.well-known/openid-configuration
+curl --fail https://api.example.com/healthz
+```
+
+No public Norm verification command contacts private `norm-cloud`.
+
+## 10. Upgrade and recover
+
+For a source checkout:
+
+1. move to the reviewed tag;
+2. run `pnpm install --frozen-lockfile`;
+3. run `pnpm verify` and `pnpm build`;
+4. re-run `pnpm selfhost:check`;
+5. apply forward migrations;
+6. deploy API and IdP with the same secret files;
+7. repeat live verification.
+
+For release artifacts, keep the manifest, `SHA256SUMS`, both archives, rendered
+configuration, and uploaded Worker version together. Prefer Worker version
+rollback for code recovery; rollback does not restore D1 data or reverse
+migrations. Back up D1 and test restoration before treating a backup as
+recoverable.
+
+Create recoverable exports:
+
+```bash
+pnpm exec wrangler d1 export <idp-database-name> \
+  --remote \
+  --output backups/idp.sql
+
+pnpm exec wrangler d1 export <member-database-name> \
+  --remote \
+  --output backups/member-api.sql
+```
+
+Test restoration into a separate D1 database before production recovery:
+
+```bash
+pnpm exec wrangler d1 create norm-example-idp-restore
+pnpm exec wrangler d1 execute norm-example-idp-restore \
+  --remote \
+  --file backups/idp.sql
+```
+
+Database recovery is a separate operator decision from Worker rollback.
+
+## Support boundary
+
+This repository documents and verifies the product and the generic
+single-deployment path. It does not provision multiple customers, create tenant
+manifests, configure customer WAF policy, manage GitHub environments, or create
+a managed-service SLA. Those remain deployment-specific responsibilities or
+private `norm-cloud` behavior.

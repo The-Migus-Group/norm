@@ -371,13 +371,16 @@ Each staging or production environment defines:
 - independent rate-limit namespaces;
 - independent mail configuration and secrets;
 - an independent Turnstile secret and exact frontend hostname policy for
-  contact-form submission;
-- independent GitHub approval environment and deployment evidence.
+  contact and audience submission;
+- deployment-owned evidence and an approval boundary appropriate to the
+  operator.
 
 Staging and production do not share secrets, users, signing keys, cookies,
-rate-limit state, D1 databases, or domain policy. The tenant manifest is the
-deployment source of truth, but customer-specific account IDs and secrets are
-kept outside Norm's tracked runtime source.
+rate-limit state, D1 databases, or domain policy. Deployment-owned configuration
+is the source of truth: the public self-host renderer uses
+`.norm-self-host/deployment.json`, while managed tenants may derive the same
+runtime values through a private manifest. Customer-specific account IDs and
+secrets are kept outside Norm's tracked runtime source.
 
 ## Frontend boundary
 

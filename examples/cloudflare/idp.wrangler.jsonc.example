@@ -19,8 +19,19 @@
     "IDP_OIDC_CLIENT_ID": "replace-with-oidc-client-id",
     "IDP_REDIRECT_URI": "https://app.example.invalid/auth/callback",
     "MEMBER_API_ORIGIN": "https://api.example.invalid",
+    "SESSION_TTL_SECONDS": "604800",
+    "OAUTH_ACCESS_TOKEN_TTL_SECONDS": "900",
+    "OAUTH_REFRESH_TOKEN_TTL_SECONDS": "2592000",
     "ALLOW_PUBLIC_SIGNUP": "false",
     "ENFORCE_SAME_BROWSER": "true"
+  },
+  "secrets": {
+    "required": [
+      "BETTER_AUTH_SECRET",
+      "SENDGRID_API_KEY",
+      "SENDGRID_EVENT_WEBHOOK_PUBLIC_KEY",
+      "INTERNAL_IDENTITY_SECRET"
+    ]
   },
   "d1_databases": [
     {
@@ -34,12 +45,6 @@
     "directory": "./replace-with-extracted-norm-idp/dist/browser",
     "binding": "ASSETS"
   },
-  "services": [
-    {
-      "binding": "MEMBER_API",
-      "service": "replace-with-member-api-worker-name"
-    }
-  ],
   "ratelimits": [
     {
       "name": "MAGIC_LINK_IP_RATE_LIMIT",
@@ -103,7 +108,12 @@
     "head_sampling_rate": 1,
     "logs": {
       "enabled": true,
+      "head_sampling_rate": 1,
       "invocation_logs": true
+    },
+    "traces": {
+      "enabled": true,
+      "head_sampling_rate": 1
     }
   }
 }

@@ -104,6 +104,7 @@ async function createFixture() {
     "packages/app-sdk/LICENSE": "Apache License Version 2.0\n",
     "examples/cloudflare/README.md": "# Release deployment\n",
     "examples/cloudflare/.env.example": "BETTER_AUTH_SECRET=\n",
+    "examples/cloudflare/deployment.example.json": "{}\n",
     "examples/cloudflare/idp.wrangler.jsonc.example": "{}\n",
     "examples/cloudflare/api.wrangler.jsonc.example": "{}\n",
   });
@@ -166,6 +167,17 @@ test("public Cloudflare examples are valid placeholder-only JSONC", async () => 
     if (!line || line.startsWith("#")) continue;
     assert.match(line, /^[A-Z][A-Z0-9_]*=$/u);
   }
+  const deploymentExample = JSON.parse(
+    await readFile(
+      join(root, "examples/cloudflare/deployment.example.json"),
+      "utf8",
+    ),
+  );
+  assert.equal(deploymentExample.schemaVersion, 1);
+  assert.match(
+    JSON.stringify(deploymentExample),
+    /replace-with-|example\.invalid/u,
+  );
 });
 
 test("builds deterministic artifacts and verifies their contract", async () => {
@@ -210,6 +222,12 @@ test("builds deterministic artifacts and verifies their contract", async () => {
     );
     assert.ok(verified.archives.idp.has("LICENSE"));
     assert.ok(verified.archives.api.has("LICENSE"));
+    assert.ok(
+      verified.archives.idp.has("config/deployment.example.json"),
+    );
+    assert.ok(
+      verified.archives.api.has("config/deployment.example.json"),
+    );
     assert.ok(verified.archives.sdk.has("package/LICENSE"));
     for (const name of [
       `norm-idp-${VERSION}.tar.gz`,

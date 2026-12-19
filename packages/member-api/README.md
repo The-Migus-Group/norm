@@ -93,10 +93,13 @@ delivery.
 Contact bodies and application identifiers are retained in this tenant-owned
 database until handoff, retry exhaustion, or retention cleanup. Handoff uses
 the signed IdP `/internal/v1/email` route; provider delivery remains in the
-IdP email database. Collection definitions live in the private tenant manifest and
-produce the `ENTITY_COLLECTIONS_JSON` Worker variable at render time. The
-tenant slug is rendered as `TENANT_ID`; tracked source contains no customer
-account IDs, issuer domains, or collection data.
+IdP email database. Collection definitions are deployment-owned JSON supplied
+through `ENTITY_COLLECTIONS_JSON`; the public self-host renderer defaults that
+value to `{}` and a consumer can replace it with its supported collections.
+`TENANT_ID` is the deployment identifier. Tracked source contains no customer
+account IDs, issuer domains, or collection data. Managed deployments may derive
+these values from private `norm-cloud` input, but the runtime does not require
+that input.
 
 Membership remains the authorization authority, not the CRM record. A canonical
 person can exist without a login, merge after an email is verified, retain
