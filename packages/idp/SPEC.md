@@ -97,7 +97,8 @@ enum; browser-supplied free text never reaches the email content.
 
 All outbound transactional email uses the same IdP queue consumer and provider
 transport boundary. The consumer accepts typed magic-link, contact,
-membership-application-pending, and membership-application-decision jobs;
+membership-application-pending, membership-application-decision, and
+person-action confirmation jobs;
 arbitrary HTML and recipient-specific provider payloads are never accepted from
 the member API. Contact and pending-application messages use a conservative
 administrative shell; magic-link and decision messages use tenant branding.

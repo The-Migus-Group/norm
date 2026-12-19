@@ -38,6 +38,12 @@ export interface MembershipApplicationDecisionTemplateInput {
   status: "approved" | "rejected";
 }
 
+export interface PersonActionTemplateInput {
+  purpose: string;
+  relationType: string | null;
+  url: string;
+}
+
 export function renderMagicLinkEmail(
   tenant: TenantBrand,
   url: string,
@@ -203,6 +209,52 @@ export function renderMembershipApplicationDecisionEmail(
         : ["", `If you have questions, contact ${tenant.displayName} using the usual contact route.`]),
       "",
       `This is a transactional membership notice from ${tenant.displayName}.`,
+    ].join("\n"),
+  };
+}
+
+export function renderPersonActionEmail(
+  tenant: TenantBrand,
+  input: PersonActionTemplateInput,
+): MagicLinkEmail {
+  const theme = emailTheme(tenant);
+  const cancelling = input.purpose === "cancel_relationship";
+  const newsletter = input.relationType === "newsletter_subscriber";
+  const event = input.relationType === "event_attendee";
+  const label = newsletter
+    ? "newsletter subscription"
+    : event
+      ? "event registration"
+      : "request";
+  const heading = cancelling
+    ? `Confirm cancellation of your ${label}`
+    : `Confirm your ${label}`;
+  const intro = cancelling
+    ? `Use the link below to confirm that ${tenant.displayName} should end this ${label}.`
+    : `Use the link below to verify your email address and confirm your ${label} with ${tenant.displayName}.`;
+  const safeUrl = escapeEmailHtml(input.url);
+  const buttonLabel = cancelling ? "Confirm cancellation" : "Confirm request";
+  const body = `
+        <h1 style="margin:0 0 16px;font-size:24px;color:${theme.palette.foreground};">${escapeEmailHtml(heading)}</h1>
+        <p style="margin:0 0 20px;color:${theme.palette.foreground};">${escapeEmailHtml(intro)}</p>
+        ${renderEmailButton(safeUrl, buttonLabel, theme, true)}
+        <p style="margin:20px 0 0;color:${theme.palette.muted};font-size:14px;">If you did not request this, you can ignore this email.</p>`;
+  return {
+    subject: `${tenant.displayName}: ${heading}`,
+    html: renderEmailShell(tenant, body, {
+      style: "branded",
+      footer: `This is a transactional ${label} notice from ${tenant.displayName}.`,
+    }),
+    text: [
+      heading,
+      "",
+      intro,
+      "",
+      input.url,
+      "",
+      "If you did not request this, you can ignore this email.",
+      "",
+      `This is a transactional ${label} notice from ${tenant.displayName}.`,
     ].join("\n"),
   };
 }

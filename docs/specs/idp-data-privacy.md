@@ -42,8 +42,10 @@ request.
   fields, and, for magic links, a one-time URL. It is an internal Cloudflare
   Queue, must not be logged, and is consumed by the IdP only.
 - Member API -> IdP: a signed internal handoff contains a typed event ID and
-  rendered-template inputs. The member API outbox stores contact body/identity
-  details and application identifiers; provider delivery state stays in IdP D1.
+  rendered-template inputs. The member API outboxes store contact details,
+  application identifiers, and person-action references; confirmation tokens
+  are signed in the API and sent in a URL fragment, not stored in IdP D1.
+  Provider delivery state stays in IdP D1.
 - IdP -> browser: authorization result, code, ID/access tokens, session cookie,
   and, unless `ENFORCE_SAME_BROWSER=false`, a 10-minute
   `__Host-norm-magic-link` cookie holding a random nonce. In that mode the

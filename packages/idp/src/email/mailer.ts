@@ -7,6 +7,7 @@ import {
   renderMagicLinkEmail,
   renderMembershipApplicationDecisionEmail,
   renderMembershipApplicationPendingEmail,
+  renderPersonActionEmail,
   type MagicLinkFlow,
 } from "./template.js";
 import { sha256Base64Url } from "../crypto.js";
@@ -85,6 +86,20 @@ export type RoutedEmailRequest =
         status: "approved" | "rejected";
         recipients: string[];
       };
+    }
+  | {
+      id: string;
+      clientId: string;
+      dedupeKey: string;
+      kind: "person_action";
+      payload: {
+        recipients: string[];
+        purpose: string;
+        relationType: string | null;
+        entityCollection: string | null;
+        entityId: string | null;
+        url: string;
+      };
     };
 
 interface RoutedEmailQueueBase {
@@ -114,6 +129,16 @@ export type RoutedEmailQueueMessage =
         applicantName: string;
         applicantEmail: string;
         status: "approved" | "rejected";
+      };
+    }
+  | RoutedEmailQueueBase & {
+      kind: "person_action";
+      payload: {
+        purpose: string;
+        relationType: string | null;
+        entityCollection: string | null;
+        entityId: string | null;
+        url: string;
       };
     };
 
@@ -333,7 +358,8 @@ export async function enqueueRoutedEmail(
               submittedAt: request.payload.submittedAt,
             },
           }
-        : {
+        : request.kind === "membership_application_decision"
+          ? {
             ...base,
             kind: request.kind,
             payload: {
@@ -342,7 +368,18 @@ export async function enqueueRoutedEmail(
               applicantEmail: request.payload.applicantEmail,
               status: request.payload.status,
             },
-          };
+          }
+          : {
+              ...base,
+              kind: request.kind,
+              payload: {
+                purpose: request.payload.purpose,
+                relationType: request.payload.relationType,
+                entityCollection: request.payload.entityCollection,
+                entityId: request.payload.entityId,
+                url: request.payload.url,
+              },
+            };
     await queue.send(message);
     enqueued += 1;
     pending += 1;
@@ -638,6 +675,23 @@ function isRoutedEmailQueueMessage(value: unknown): value is RoutedEmailQueueMes
         (typeof payload.organization === "string" && payload.organization.length <= 200))
       && (payload.phone === undefined ||
         (typeof payload.phone === "string" && payload.phone.length <= 80));
+  }
+  if (candidate.kind === "person_action") {
+    return typeof payload.purpose === "string" &&
+      payload.purpose.length > 0 &&
+      payload.purpose.length <= 100 &&
+      (payload.relationType === null ||
+        (typeof payload.relationType === "string" &&
+          payload.relationType.length <= 64)) &&
+      (payload.entityCollection === null ||
+        (typeof payload.entityCollection === "string" &&
+          payload.entityCollection.length <= 64)) &&
+      (payload.entityId === null ||
+        (typeof payload.entityId === "string" &&
+          payload.entityId.length <= 240)) &&
+      typeof payload.url === "string" &&
+      payload.url.length <= 4096 &&
+      /^https?:\/\//u.test(payload.url);
   }
   if (
     candidate.kind !== "membership_application_pending" &&
@@ -961,6 +1015,12 @@ function renderRoutedEmail(message: RoutedEmailQueueMessage): {
         submittedAt: message.payload.submittedAt,
       }),
       category: "membership-application-pending",
+    };
+  }
+  if (message.kind === "person_action") {
+    return {
+      ...renderPersonActionEmail(message.tenant, message.payload),
+      category: "person-action",
     };
   }
   return {

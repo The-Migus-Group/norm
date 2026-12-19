@@ -150,6 +150,56 @@ describe("magic-link email queue", () => {
     }
   });
 
+  it("renders signed person-action links through the routed email consumer", async () => {
+    const test = await setupIdpEnvironment();
+    try {
+      const deliveryId = "33333333-3333-4333-8333-333333333334";
+      const now = Date.now();
+      await test.db.prepare(
+        `INSERT INTO email_delivery (
+           id, emailDigest, verificationIdentifier, providerMessageId, state,
+           attemptCount, lastStatusCode, lastReason, createdAt, updatedAt,
+           expiresAt, kind, deliveryKey
+         ) VALUES (?, ?, NULL, NULL, 'pending', 0, NULL, NULL, ?, ?, ?, ?, ?)`,
+      ).bind(
+        deliveryId,
+        await normalizedEmailDigest("person@example.com"),
+        now,
+        now,
+        now + 3_600_000,
+        "person_action",
+        "person-action:test",
+      ).run();
+      await processRoutedEmailQueueMessage(test.env, resolveConfig(test.env), {
+        deliveryId,
+        recipient: "person@example.com",
+        kind: "person_action",
+        tenant: {
+          clientId: "test-oidp-client",
+          displayName: "Test Tenant",
+          emailFromName: "Test Tenant",
+        },
+        payload: {
+          purpose: "confirm_relationship",
+          relationType: "newsletter_subscriber",
+          entityCollection: "newsletters",
+          entityId: "weekly",
+          url: "https://app.example.com/engagement/confirm#token=test",
+        },
+      });
+      expect(listTestRoutedMailbox()).toEqual([expect.objectContaining({
+        kind: "person_action",
+        recipient: "person@example.com",
+        subject: "Test Tenant: Confirm your newsletter subscription",
+        text: expect.stringContaining(
+          "https://app.example.com/engagement/confirm#token=test",
+        ),
+      })]);
+    } finally {
+      await teardownIdpEnvironment(test);
+    }
+  });
+
   it("fans routed mail out per recipient and reuses delivery records on retry", async () => {
     const test = await setupIdpEnvironment();
     const queued: unknown[] = [];
