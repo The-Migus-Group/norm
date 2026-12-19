@@ -2,7 +2,7 @@
 
 | Field | Value |
 | --- | --- |
-| Status | Proposed |
+| Status | Complete for the active tenant set |
 | Owner | Release and managed-service engineering |
 | Prerequisites | Phases 1-3 complete |
 | Output | Private workflows deploying public artifacts to simplified tenants |

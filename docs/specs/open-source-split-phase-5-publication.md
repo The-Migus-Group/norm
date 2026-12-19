@@ -2,9 +2,9 @@
 
 | Field | Value |
 | --- | --- |
-| Status | Proposed |
+| Status | In progress — clean repository ready, initially private |
 | Owner | Product and security owners |
-| Prerequisites | Phase 4 production artifact cutover |
+| Prerequisites | Phase 4 production artifact cutover complete |
 | Output | A publicly available Norm repository with a durable private boundary |
 
 ## Objective
