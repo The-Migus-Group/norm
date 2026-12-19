@@ -25,7 +25,7 @@
     "test:actions-security": "node --test scripts/validate-actions-security.spec.mjs",
     "test:security-audit": "node --test scripts/security-audit.spec.mjs",
     "test:release-artifacts": "node --test scripts/release-artifacts.spec.mjs",
-    "test:release-context": "node --test scripts/is-main-module.spec.mjs scripts/validate-d1-migrations.spec.mjs scripts/release-artifacts.spec.mjs scripts/release-version.spec.mjs scripts/run-oidc-roundtrip.spec.mjs scripts/verify-idp-deployment.spec.mjs",
+    "test:release-context": "node --test scripts/is-main-module.spec.mjs scripts/validate-d1-migrations.spec.mjs scripts/release-artifacts.spec.mjs scripts/release-version.spec.mjs scripts/run-oidc-roundtrip.spec.mjs scripts/verify-github-app-key.spec.mjs scripts/verify-idp-deployment.spec.mjs",
     "validate:security-exceptions": "node scripts/security-exceptions.mjs",
     "validate:actions-security": "node scripts/validate-actions-security.mjs",
     "audit:security": "node scripts/security-audit.mjs",
