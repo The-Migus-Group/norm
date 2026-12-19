@@ -81,7 +81,7 @@ export async function signInternalRequest(
   return bytesToBase64Url(new Uint8Array(signature));
 }
 
-async function sha256Base64Url(value: string): Promise<string> {
+export async function sha256Base64Url(value: string): Promise<string> {
   return bytesToBase64Url(
     new Uint8Array(
       await crypto.subtle.digest(

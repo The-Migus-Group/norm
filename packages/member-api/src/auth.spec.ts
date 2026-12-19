@@ -89,6 +89,7 @@ describe("member API token verification", () => {
     ["wrong issuer", { issuer: "https://other-idp.example.com" }],
     ["wrong token type", { typ: "JWT" }],
     ["expired token", { expirationTime: "-1s" }],
+    ["unverified email", { emailVerified: false }],
   ])("rejects a resource token with %s", async (_name, tokenOptions) => {
     const { verifier, signing, dpop, dpopJwk } = await verifierFixture();
     const token = await accessToken(
@@ -501,10 +502,12 @@ async function accessToken(
     issuer?: string;
     typ?: string;
     expirationTime?: string;
+    emailVerified?: boolean;
   } = {},
 ) {
   return new SignJWT({
     email: "member@example.com",
+    email_verified: options.emailVerified !== false,
     name: "Member One",
     cnf: { jkt: await deriveDpopJkt(dpopJwk) },
     sid: "idp-session",
