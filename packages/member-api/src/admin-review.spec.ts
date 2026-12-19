@@ -79,6 +79,7 @@ function env(database: D1Database, overrides: Record<string, unknown> = {}) {
     ENVIRONMENT: "development",
     IDP_ISSUER: ISSUER,
     IDP_CLIENT_ID: "test-client",
+    TENANT_ID: "example",
     MEMBER_API_ORIGIN: ORIGIN,
     SESSION_ACCESS_SECONDS: "900",
     SESSION_REFRESH_SECONDS: "2592000",
@@ -1020,6 +1021,81 @@ describe("administrative member review", () => {
     });
   });
 
+  it("projects an already verified subscriber onto an approved member profile", async () => {
+      const { database, instance } = await fixture();
+      const now = "2026-01-01T00:00:00.000Z";
+      const subject = "subscriber-applicant";
+      await database.prepare(
+        `INSERT INTO person (
+           id, issuer, tenantId, displayName, status, attributesJson, source,
+           createdAt, updatedAt
+         ) VALUES ('subscriber-person', ?, 'example', 'Subscriber', 'active',
+           '{}', 'test', ?, ?)`,
+      ).bind(ISSUER, now, now).run();
+      await database.prepare(
+        `INSERT INTO person_identifier (
+           id, issuer, personId, namespace, externalId, status, source,
+           verifiedAt, createdAt, updatedAt
+         ) VALUES ('subscriber-identity', ?, 'subscriber-person', 'idp', ?,
+           'active', 'test', ?, ?, ?)`,
+      ).bind(ISSUER, subject, now, now, now).run();
+      await database.prepare(
+        `INSERT INTO person_email (
+           id, issuer, personId, email, emailDigest, status, verifiedAt, source,
+           createdAt, updatedAt
+         ) VALUES ('subscriber-email', ?, 'subscriber-person',
+           'subscriber@example.com', 'legacy:subscriber', 'verified', ?,
+           'test', ?, ?)`,
+      ).bind(ISSUER, now, now, now).run();
+      await database.prepare(
+        `INSERT INTO norm_entity (
+           id, issuer, tenantId, collection, status, dataJson, createdAt,
+           updatedAt, createdBy
+         ) VALUES ('weekly', ?, 'example', 'newsletters', 'published', '{}',
+           ?, ?, 'test')`,
+      ).bind(ISSUER, now, now).run();
+      await database.prepare(
+        `INSERT INTO person_relationship (
+           id, issuer, personId, relationType, entityCollection, entityId, status,
+           attributesJson, source, createdAt, updatedAt
+         ) VALUES ('subscriber-relation', ?, 'subscriber-person',
+           'newsletter_subscriber', 'newsletters', 'weekly', 'active',
+           '{}', 'test', ?, ?)`,
+      ).bind(ISSUER, now, now).run();
+      await database.prepare(
+        `INSERT INTO membership_application (
+           id, issuer, subject, identityEmail, identityDisplayName, payloadJson,
+           status, createdAt, updatedAt
+         ) VALUES ('subscriber-application', ?, ?, 'subscriber@example.com',
+           'Subscriber', ?, 'pending', ?, ?)`,
+      ).bind(
+        ISSUER,
+        subject,
+        JSON.stringify({
+          firstName: "Subscriber",
+          lastName: "One",
+          country: "Canada",
+          jobBoardEmail: false,
+          newsletter: false,
+          directoryListing: false,
+        }),
+        now,
+        now,
+      ).run();
+
+      const response = await request(
+        instance,
+        database,
+        "POST",
+        "/v1/admin/applications/subscriber-application",
+        { status: "approved" },
+      );
+      expect(response.status).toBe(200);
+      expect(await database.prepare(
+        "SELECT newsletter FROM member_profile WHERE subject = ?",
+      ).bind(subject).first()).toEqual({ newsletter: 1 });
+  });
+
   it("refuses to let a delegate edit a privileged member's profile", async () => {
     const { database, instance } = await fixture({ actor: identity(DELEGATE) });
 
@@ -1039,6 +1115,34 @@ describe("administrative member review", () => {
 
   it("records a deletion with its audit entry and erases the identity", async () => {
     const { database, instance } = await fixture();
+    const personId = "person-member";
+    const now = "2026-01-01T00:00:00.000Z";
+    await database.prepare(
+      `INSERT INTO person (
+         id, issuer, tenantId, displayName, status, attributesJson, source,
+         createdAt, updatedAt
+       ) VALUES (?, ?, 'example', 'Member', 'active', '{}', 'test', ?, ?)`,
+    ).bind(personId, ISSUER, now, now).run();
+    await database.prepare(
+      `INSERT INTO person_identifier (
+         id, issuer, personId, namespace, externalId, status, source,
+         createdAt, updatedAt
+       ) VALUES ('identity-member', ?, ?, 'idp', ?, 'active', 'test', ?, ?)`,
+    ).bind(ISSUER, personId, MEMBER, now, now).run();
+    await database.prepare(
+      `INSERT INTO norm_entity (
+         id, issuer, tenantId, collection, status, dataJson, createdAt,
+         updatedAt, createdBy
+       ) VALUES ('weekly', ?, 'example', 'newsletters', 'published', '{}',
+         ?, ?, 'test')`,
+    ).bind(ISSUER, now, now).run();
+    await database.prepare(
+      `INSERT INTO person_relationship (
+         id, issuer, personId, relationType, entityCollection, entityId, status,
+         attributesJson, source, createdAt, updatedAt
+       ) VALUES ('newsletter-member', ?, ?, 'newsletter_subscriber',
+         'newsletters', 'weekly', 'active', '{}', 'test', ?, ?)`,
+    ).bind(ISSUER, personId, now, now).run();
     const erase = vi.fn(async () => new Response(null, { status: 204 }));
     vi.stubGlobal("fetch", erase);
 
@@ -1059,6 +1163,15 @@ describe("administrative member review", () => {
     const [eraseUrl, eraseInit] = erase.mock.calls[0] as unknown as [URL, RequestInit];
     expect(eraseUrl.href).toBe(`${ISSUER}/internal/v1/identities/${MEMBER}`);
     expect(eraseInit.method).toBe("DELETE");
+    expect(await database.prepare(
+      "SELECT status FROM person WHERE id = ?",
+    ).bind(personId).first()).toEqual({ status: "active" });
+    expect(await database.prepare(
+      "SELECT status FROM person_relationship WHERE id = 'newsletter-member'",
+    ).first()).toEqual({ status: "active" });
+    expect(await database.prepare(
+      "SELECT status FROM person_identifier WHERE id = 'identity-member'",
+    ).first()).toEqual({ status: "superseded" });
   });
 
   it("refuses to delete the last active tenant administrator", async () => {

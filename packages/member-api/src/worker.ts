@@ -75,6 +75,18 @@ import {
   type EmailDispatchMessage,
   type EmailDispatchReceipt,
 } from "./email-outbox.js";
+import {
+  cleanupPersonEmailOutbox,
+  flushPersonEmailOutbox,
+  registerAudienceRoutes,
+  type PersonEmailDispatchMessage,
+} from "./audience.js";
+import {
+  ensurePersonForContact,
+  ensurePersonForIdentity,
+  readPersonAggregate,
+} from "./people.js";
+import { readPersonPayments, registerPaymentRoutes } from "./payments.js";
 
 export type Variables = {
   identity: VerifiedIdentity;
@@ -89,7 +101,12 @@ export type AppBindings = Env & {
   TENANT_ID?: string;
   TENANT_NAME?: string;
   CONTACT_RATE_LIMIT?: RateLimit;
+  AUDIENCE_RATE_LIMIT?: RateLimit;
+  STRIPE_WEBHOOK_RATE_LIMIT?: RateLimit;
   TURNSTILE_SECRET?: string;
+  PERSON_ACTION_SECRET?: string;
+  STRIPE_WEBHOOK_SECRET?: string;
+  PUBLIC_APP_ORIGIN?: string;
   ENTITY_COLLECTIONS_JSON?: string;
 };
 
@@ -104,6 +121,14 @@ export interface AppDependencies {
     env: AppBindings,
     message: EmailDispatchMessage,
   ) => Promise<void | EmailDispatchReceipt>;
+  verifyAudienceTurnstile?: (
+    input: Parameters<typeof import("./contact.js").verifyAudienceTurnstile>[0],
+  ) => Promise<void>;
+  dispatchPersonEmail?: (
+    env: AppBindings,
+    message: PersonEmailDispatchMessage,
+  ) => Promise<{ pending?: number; failed?: number }>;
+  resolvePersonForIdentity?: typeof ensurePersonForIdentity;
 }
 
 type AppContext = Context<{
@@ -433,6 +458,10 @@ export function createApp(dependencies: AppDependencies = {}) {
   });
 
   app.use("/v1/*", async (c, next) => {
+    if (isPublicAudiencePath(c.req.method, c.req.path)) {
+      await next();
+      return;
+    }
     if (c.req.path === "/v1/contact" && c.req.method === "POST") {
       try {
         await enforceContactRateLimit(c.env.CONTACT_RATE_LIMIT, c.req.raw);
@@ -769,6 +798,11 @@ export function createApp(dependencies: AppDependencies = {}) {
       now,
       now,
     ).run();
+    await resolveIdentityPerson(c, dependencies, {
+      sub: identity.id,
+      email: identity.email,
+      name: identity.name,
+    });
     const row = await findScimMembership(c.env.APP_DB, c.env.IDP_ISSUER, identity.id);
     if (!row) return scimError(c, 500, "service_unavailable");
     await auditAction(
@@ -796,7 +830,7 @@ export function createApp(dependencies: AppDependencies = {}) {
   app.put("/scim/v2/Users/:id", async (c) => {
     const payload = await parseScimJson(c, scimUserSchema);
     if (!payload) return scimError(c, 400, "invalidSyntax");
-    return updateScimUser(c, payload, c.req.param("id"));
+    return updateScimUser(c, payload, c.req.param("id"), dependencies);
   });
 
   app.patch("/scim/v2/Users/:id", async (c) => {
@@ -847,7 +881,7 @@ export function createApp(dependencies: AppDependencies = {}) {
         return scimError(c, 400, "noTarget");
       }
     }
-    return updateScimUser(c, update, current.id);
+    return updateScimUser(c, update, current.id, dependencies);
   });
 
   app.delete("/scim/v2/Users/:id", async (c) => {
@@ -1009,6 +1043,16 @@ export function createApp(dependencies: AppDependencies = {}) {
     if (selected.recipients.length === 0) {
       return c.json({ error: "service_unavailable" }, 503);
     }
+    await ensurePersonForContact(
+      c.env.APP_DB,
+      c.env.IDP_ISSUER,
+      requiredAudienceTenantId(c.env),
+      {
+        email: parsed.data.email,
+        displayName: parsed.data.name,
+        source: "contact_form",
+      },
+    );
     const tenantName = c.env.TENANT_NAME?.trim();
     if (!tenantName || tenantName.length > 80) {
       return c.json({ error: "service_unavailable" }, 503);
@@ -1084,11 +1128,14 @@ export function createApp(dependencies: AppDependencies = {}) {
     if (!membership && !application) {
       return c.json({ error: "membership_not_found" }, 403, { "Cache-Control": "no-store" });
     }
+    const person = await resolveIdentityPerson(c, dependencies, identity);
+    const [personData, personPayments] = await Promise.all([
+      readPersonAggregate(c.env.APP_DB, c.env.IDP_ISSUER, person.id),
+      readPersonPayments(c.env.APP_DB, c.env.IDP_ISSUER, person.id),
+    ]);
     return c.json({
       exportedAt: new Date().toISOString(),
-      // Identity facts held by the identity provider, such as the sign-in
-      // email, its verification state, and session history, are not part of
-      // this export. They are stored separately and are not copied here.
+      // IdP session history and signing material remain outside this export.
       subject: identity.sub,
       membership: membership
         ? {
@@ -1108,6 +1155,58 @@ export function createApp(dependencies: AppDependencies = {}) {
           }
         : null,
       profile: toAccountProfile(profile),
+      person: {
+        id: personData.person.id,
+        displayName: personData.person.displayName,
+        status: personData.person.status,
+        attributes: JSON.parse(personData.person.attributesJson) as Record<string, unknown>,
+        source: personData.person.source,
+        createdAt: personData.person.createdAt,
+        updatedAt: personData.person.updatedAt,
+        emails: personData.emails.map((email) => ({
+          id: email.id,
+          email: email.email,
+          status: email.status,
+          verifiedAt: email.verifiedAt,
+          createdAt: email.createdAt,
+        })),
+        identifiers: personData.identifiers.map((identifier) => ({
+          id: identifier.id,
+          namespace: identifier.namespace,
+          externalId: identifier.externalId,
+          status: identifier.status,
+          verifiedAt: identifier.verifiedAt,
+        })),
+        relationships: personData.relationships.map((relationship) => ({
+          id: relationship.id,
+          relationType: relationship.relationType,
+          entityCollection: relationship.entityCollection,
+          entityId: relationship.entityId,
+          status: relationship.status,
+          attributes: JSON.parse(relationship.attributesJson) as Record<string, unknown>,
+          source: relationship.source,
+          externalId: relationship.externalId,
+          startsAt: relationship.startsAt,
+          endsAt: relationship.endsAt,
+          supersededById: relationship.supersededById ?? null,
+          version: relationship.version,
+          createdAt: relationship.createdAt,
+          updatedAt: relationship.updatedAt,
+        })),
+        payments: personPayments.map((payment) => ({
+          id: payment.id,
+          provider: payment.provider,
+          providerPaymentId: payment.providerPaymentId,
+          relationshipId: payment.relationshipId,
+          paymentType: payment.paymentType,
+          status: payment.status,
+          amountMinor: payment.amountMinor,
+          currency: payment.currency,
+          occurredAt: payment.occurredAt,
+          createdAt: payment.createdAt,
+          updatedAt: payment.updatedAt,
+        })),
+      },
     }, 200, { "Cache-Control": "no-store" });
   });
 
@@ -1352,6 +1451,7 @@ export function createApp(dependencies: AppDependencies = {}) {
         "Cache-Control": "no-store",
       });
     }
+    await resolveIdentityPerson(c, dependencies, identity);
     let id: string | null;
     try {
       id = await saveApplication(
@@ -1664,6 +1764,11 @@ export function createApp(dependencies: AppDependencies = {}) {
       now,
       now,
     ).run();
+    await resolveIdentityPerson(c, dependencies, {
+      sub: created.id,
+      email: created.email,
+      name: created.name,
+    });
     await auditAction(
       c.env.APP_DB,
       c.env.IDP_ISSUER,
@@ -1729,6 +1834,11 @@ export function createApp(dependencies: AppDependencies = {}) {
     if (changes.meta.changes !== 1) {
       return c.json({ error: "member_not_found" }, 404);
     }
+    await resolveIdentityPerson(c, dependencies, {
+      sub: updated.id,
+      email: updated.email,
+      name: updated.name,
+    });
     await auditAction(
       c.env.APP_DB,
       c.env.IDP_ISSUER,
@@ -2028,8 +2138,8 @@ export function createApp(dependencies: AppDependencies = {}) {
     }
     const now = new Date().toISOString();
     const origin = c.env.MEMBER_API_ORIGIN ?? new URL(c.req.url).origin;
-    // The audit detail describes what was removed without re-storing the
-    // email or name that the erase exists to eliminate.
+    // The audit detail describes the authorization records removed without
+    // duplicating contact data that remains in the person history.
     const auditDetails = {
       membershipId: target.id,
       status: target.status,
@@ -2053,6 +2163,11 @@ export function createApp(dependencies: AppDependencies = {}) {
         c.env.APP_DB.prepare(
           `DELETE FROM membership WHERE issuer = ? AND subject = ?`,
         ).bind(c.env.IDP_ISSUER, subject),
+        c.env.APP_DB.prepare(
+          `UPDATE person_identifier
+           SET status = 'superseded', updatedAt = ?
+           WHERE issuer = ? AND namespace = 'idp' AND externalId = ?`,
+        ).bind(now, c.env.IDP_ISSUER, subject),
         c.env.APP_DB.prepare(
           `INSERT INTO admin_audit (
              id, issuer, actorSubject, action, targetSubject, detailsJson, createdAt
@@ -2421,6 +2536,35 @@ export function createApp(dependencies: AppDependencies = {}) {
     if (transition.meta.changes !== 1) {
       return c.json({ error: "application_already_reviewed" }, 409);
     }
+    if (parsed.data.status === "approved") {
+      const payload = JSON.parse(application.payloadJson) as Record<string, unknown>;
+      const person = await resolveIdentityPerson(c, dependencies, {
+        sub: application.subject,
+        email: application.email,
+        name: [
+          typeof payload.firstName === "string" ? payload.firstName : "",
+          typeof payload.lastName === "string" ? payload.lastName : "",
+        ].filter(Boolean).join(" ") || undefined,
+      });
+      await c.env.APP_DB.prepare(
+        `UPDATE member_profile
+         SET newsletter = 1, updatedAt = ?
+         WHERE issuer = ? AND subject = ? AND EXISTS (
+           SELECT 1
+           FROM person_relationship
+           WHERE person_relationship.issuer = member_profile.issuer
+             AND person_relationship.personId = ?
+             AND person_relationship.relationType = 'newsletter_subscriber'
+             AND person_relationship.status = 'active'
+             AND person_relationship.supersededById IS NULL
+         )`,
+      ).bind(
+        new Date().toISOString(),
+        c.env.IDP_ISSUER,
+        application.subject,
+        person.id,
+      ).run();
+    }
     await flushEmailOutboxBestEffort(c.env, dependencies);
     return c.json({ id, status: parsed.data.status }, 200, {
       "Cache-Control": "no-store",
@@ -2539,6 +2683,17 @@ export function createApp(dependencies: AppDependencies = {}) {
   });
 
   registerCollectionRoutes(app);
+  registerAudienceRoutes(app, {
+    ...dependencies,
+    verifyTurnstile: dependencies.verifyAudienceTurnstile,
+    dispatchEmail: dependencies.dispatchPersonEmail,
+    requireDelegateAdmin,
+    requireTenantAdmin,
+  });
+  registerPaymentRoutes(app, {
+    requireDelegateAdmin,
+    requireTenantAdmin,
+  });
 
   app.notFound((c) => c.json({ error: "not_found" }, 404));
   app.onError((error, c) => {
@@ -2587,7 +2742,9 @@ export default {
       "DELETE FROM dpop_replay WHERE expiresAt <= ?",
     ).bind(now.toISOString()).run();
     await flushEmailOutbox(env);
+    await flushPersonEmailOutbox(env);
     await cleanupEmailOutbox(env.APP_DB, now);
+    await cleanupPersonEmailOutbox(env.APP_DB, now);
   },
 };
 
@@ -2838,6 +2995,7 @@ async function updateScimUser(
   c: AppContext,
   payload: z.infer<typeof scimUserSchema>,
   id: string,
+  dependencies: AppDependencies,
 ) {
   const current = await findScimMembershipById(
     c.env.APP_DB,
@@ -2885,6 +3043,11 @@ async function updateScimUser(
     c.env.IDP_ISSUER,
     id,
   ).run();
+  await resolveIdentityPerson(c, dependencies, {
+    sub: identity.id,
+    email: identity.email,
+    name: identity.name,
+  });
   const row = await findScimMembershipById(
     c.env.APP_DB,
     c.env.IDP_ISSUER,
@@ -3221,6 +3384,34 @@ function expectedContactHostnames(env: AppBindings): Set<string> {
       env.ALLOWED_ORIGINS,
       env.ENVIRONMENT === "development",
     ).map((origin) => new URL(origin).hostname),
+  );
+}
+
+function isPublicAudiencePath(method: string, path: string): boolean {
+  return method === "POST" && (
+    path === "/v1/newsletter/subscriptions" ||
+    path === "/v1/newsletter/subscriptions/unsubscribe" ||
+    path === "/v1/engagement/actions/confirm" ||
+    /^\/v1\/events\/[^/]+\/registrations$/u.test(path)
+  );
+}
+
+function requiredAudienceTenantId(env: AppBindings): string {
+  const tenantId = env.TENANT_ID?.trim();
+  if (!tenantId) throw new Error("Tenant identifier is unavailable");
+  return tenantId;
+}
+
+async function resolveIdentityPerson(
+  c: AppContext,
+  dependencies: AppDependencies,
+  identity: VerifiedIdentity,
+) {
+  return (dependencies.resolvePersonForIdentity ?? ensurePersonForIdentity)(
+    c.env.APP_DB,
+    c.env.IDP_ISSUER,
+    requiredAudienceTenantId(c.env),
+    identity,
   );
 }
 

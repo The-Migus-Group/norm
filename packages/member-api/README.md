@@ -1,4 +1,4 @@
-# Norm membership API
+# Norm membership and relationship API
 
 This Cloudflare Worker owns tenant application membership state in an isolated
 D1 database. It is separate from the Norm IdP identity database.
@@ -10,6 +10,11 @@ D1 database. It is separate from the Norm IdP identity database.
 | `GET /healthz` | None | deployment health |
 | `GET /v1/membership/me` | DPoP OIDC resource token | current active membership or pending application |
 | `POST /v1/membership/applications` | DPoP OIDC access token | create/update a pending application |
+| `POST /v1/newsletter/subscriptions` | Public + Turnstile | create a pending newsletter relation and send email confirmation |
+| `POST /v1/newsletter/subscriptions/unsubscribe` | Public + Turnstile | send a signed unsubscribe confirmation without revealing list state |
+| `POST /v1/events/:eventId/registrations` | Public + Turnstile | create a pending event-attendee relation and send email confirmation |
+| `POST /v1/engagement/actions/confirm` | Public signed action | verify an email and confirm its relation |
+| `GET /v1/people/me` | Authenticated DPoP OIDC token | the caller's person, relations, membership history, and payments |
 | `GET /v1/session-policy` | Public | current browser/server session limits |
 | `GET /v1/account/me` | DPoP OIDC resource token | account profile and deletion state |
 | `PATCH /v1/account/me` | DPoP OIDC resource token | update profile, communication preferences, and privacy signals |
@@ -26,7 +31,7 @@ D1 database. It is separate from the Norm IdP identity database.
 | `GET /v1/admin/identities/:subject/passkeys` | Delegate/tenant admin | inspect passkeys |
 | `DELETE /v1/admin/identities/:subject/passkeys/:id` | Delegate/tenant admin | revoke a passkey |
 | `PATCH /v1/admin/members/:subject` | Delegate/tenant admin | update status, roles, display name, or profile fields |
-| `DELETE /v1/admin/members/:subject` | Tenant admin | permanently delete a member and erase its identity |
+| `DELETE /v1/admin/members/:subject` | Tenant admin | delete membership authorization and erase its identity while retaining unrelated person relations |
 | `GET /v1/admin/applications` | Delegate/tenant admin | list applications |
 | `PATCH /v1/admin/applications/:id` | Delegate/tenant admin | correct a pending application's details |
 | `POST /v1/admin/applications/:id` | Delegate/tenant admin | approve or reject |
@@ -34,12 +39,21 @@ D1 database. It is separate from the Norm IdP identity database.
 | `GET /v1/admin/sessions` | Delegate/tenant admin | cursor-paginated application sessions |
 | `DELETE /v1/admin/sessions/:id` | Delegate/tenant admin | revoke an application session |
 | `PATCH /v1/admin/session-policy` | Tenant admin | update browser session limits |
+| `GET/POST /v1/admin/people` | Delegate/tenant admin | query or create canonical people |
+| `GET /v1/admin/people/:id` | Delegate/tenant admin | read a person's emails, identifiers, relations, memberships, and payments |
+| `POST /v1/admin/people/:id/identifiers` | Delegate/tenant admin | map an external identifier such as a Stripe customer |
+| `POST /v1/admin/people/:id/relationships` | Delegate/tenant admin | relate a person to an entity |
+| `PATCH /v1/admin/relationships/:id` | Delegate/tenant admin | change relation state with history |
+| `POST /v1/admin/people/:id/merge` | Tenant admin | auditably merge duplicate people |
+| `GET /v1/admin/payments` | Delegate/tenant admin | list and filter provider payments |
+| `PATCH /v1/admin/payments/:id` | Tenant admin | reconcile or ignore an unmatched payment |
+| `POST /webhooks/stripe` | Stripe signature | idempotently ingest Stripe events |
 | `GET/PUT/PATCH/DELETE /v1/admin/contact-routing` | Tenant admin | inspect, replace, update, or reset contact route catalogs and recipients |
 | `GET /v1/collections/:collection` | Public projection, member, or admin | keyset-paginated entity list |
 | `POST /v1/collections/:collection` | Delegate/tenant admin | create an entity |
 | `GET /v1/collections/:collection/:id` | Public projection, member, or admin | read one entity |
 | `PATCH /v1/collections/:collection/:id` | Delegate/tenant admin | update data/status with optional `If-Match` |
-| `DELETE /v1/collections/:collection/:id` | Delegate/tenant admin | archive; tenant-admin-only purge |
+| `DELETE /v1/collections/:collection/:id` | Delegate/tenant admin | archive; tenant-admin-only purge blocked while relationships reference the entity |
 | `/scim/v2/*` | Tenant SCIM bearer token | SCIM 2.0 User and Group provisioning |
 
 The access token is a resource-scoped ES256 JWT verified locally against the IdP
@@ -69,10 +83,13 @@ uses live D1 membership and version state for authorization.
 ## Data
 
 The Worker binds `APP_DB` in Cloudflare and never calls the D1 REST API from
-runtime. Migrations own memberships, applications, profiles, audit records,
+runtime. Migrations own people, verified emails, external identifiers, entity
+relationships, action tokens, payments, memberships, applications, profiles, audit records,
 application sessions, DPoP replay reservations, SCIM mappings, and membership
 version state. The `email_outbox` table is the durable boundary for contact,
 membership-application-pending, and membership-application-decision events.
+`person_email_outbox` separately owns subscriber and attendee confirmation
+delivery.
 Contact bodies and application identifiers are retained in this tenant-owned
 database until handoff, retry exhaustion, or retention cleanup. Handoff uses
 the signed IdP `/internal/v1/email` route; provider delivery remains in the
@@ -80,6 +97,13 @@ IdP email database. Collection definitions live in the private tenant manifest a
 produce the `ENTITY_COLLECTIONS_JSON` Worker variable at render time. The
 tenant slug is rendered as `TENANT_ID`; tracked source contains no customer
 account IDs, issuer domains, or collection data.
+
+Membership remains the authorization authority, not the CRM record. A canonical
+person can exist without a login, merge after an email is verified, retain
+relations through membership expiry, and acquire payments from provider
+integrations. See
+[People and relationships](../../docs/people-and-relationships.md) for the
+lifecycle, merge, entity, and Stripe mapping model.
 
 The preproduction membership schema is maintained as one clean initial
 migration. Recreate an existing preproduction member database before applying
@@ -226,11 +250,17 @@ not by itself stop any message. A signal must be sent for the signed-in member
 only. It is never set by an administrator, taken from a membership
 application, or given a default the member did not state.
 
+Public newsletter consent is authoritative in the
+`newsletter_subscriber` relationship and must not be inferred from
+`marketingConsent`. The legacy `member_profile.newsletter` flag is a
+member-account preference projection, not a public subscriber registry.
+
 ## Data export
 
 `GET /v1/account/me/export` returns the data this API holds about the caller:
 their membership, their membership application with its submitted payload,
-their profile, and their privacy signals.
+their profile, privacy signals, canonical person, emails, external
+identifiers, entity relationships, and payments.
 
 - Every record is selected by the caller's own subject, so the export cannot
   return another member's data.
@@ -317,3 +347,19 @@ The membership and IdP Workers share `INTERNAL_IDENTITY_SECRET` only for
 timestamped, body-bound lifecycle forwarding from membership/SCIM operations.
 The same channel supplies membership claims to Better Auth during access-token
 issuance. `SCIM_BEARER_TOKEN` authenticates SCIM clients.
+
+Audience workflows additionally require an `AUDIENCE_RATE_LIMIT` binding and
+two deployment-owned values:
+
+- `PUBLIC_APP_ORIGIN`, an exact allowed browser origin used for confirmation
+  landing URLs;
+- `PERSON_ACTION_SECRET`, a Wrangler secret of at least 32 bytes used only to
+  sign one-time person-action tokens.
+
+Public newsletter and event forms use the Turnstile action `audience`; the
+existing contact form keeps the separate `contact` action.
+
+Stripe ingestion requires the dedicated `STRIPE_WEBHOOK_RATE_LIMIT` binding and
+is disabled unless `STRIPE_WEBHOOK_SECRET` is stored as a Worker secret. The
+webhook signature is verified over the exact request body; it does not replace
+the internal identity secret or expose a Stripe API key to the browser.

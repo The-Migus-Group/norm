@@ -393,6 +393,31 @@ describe("entity collections", () => {
     );
     expect(purgeDenied.status).toBe(403);
 
+    await database.prepare(
+      `INSERT INTO person_relationship (
+         id, issuer, personId, relationType, entityCollection, entityId,
+         status, attributesJson, source, createdAt, updatedAt
+       ) VALUES ('job-relation', ?, 'person-1', 'applicant', 'jobs', ?,
+         'active', '{}', 'test', ?, ?)`,
+    ).bind(
+      ISSUER,
+      record.id,
+      "2026-01-01T00:00:00.000Z",
+      "2026-01-01T00:00:00.000Z",
+    ).run();
+    const purgeInUse = await request(
+      "DELETE",
+      `/v1/collections/jobs/${record.id}?purge=true`,
+      {
+        subject: ROOT,
+        headers: { "If-Match": 'W/"2"' },
+      },
+    );
+    expect(purgeInUse.status).toBe(409);
+    await database.prepare(
+      "DELETE FROM person_relationship WHERE id = 'job-relation'",
+    ).run();
+
     const purge = await request(
       "DELETE",
       `/v1/collections/jobs/${record.id}?purge=true`,

@@ -24,6 +24,7 @@
     "TENANT_NAME": "Norm Local",
     "ENTITY_COLLECTIONS_JSON": "{}",
     "MEMBER_API_ORIGIN": "http://localhost:8787",
+    "PUBLIC_APP_ORIGIN": "http://localhost:5173",
     "SESSION_ACCESS_SECONDS": "900",
     "SESSION_REFRESH_SECONDS": "2592000",
     "SESSION_IDLE_SECONDS": "43200",
@@ -60,6 +61,22 @@
       "namespace_id": "4203",
       "simple": {
         "limit": 5,
+        "period": 60
+      }
+    },
+    {
+      "name": "AUDIENCE_RATE_LIMIT",
+      "namespace_id": "4204",
+      "simple": {
+        "limit": 5,
+        "period": 60
+      }
+    },
+    {
+      "name": "STRIPE_WEBHOOK_RATE_LIMIT",
+      "namespace_id": "4205",
+      "simple": {
+        "limit": 300,
         "period": 60
       }
     }

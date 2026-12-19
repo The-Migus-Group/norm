@@ -440,6 +440,23 @@ async function deleteEntity(c: CollectionContext): Promise<Response> {
   if (ifMatch === "invalid" || ifMatch !== undefined && ifMatch !== current.version) {
     return preconditionFailed(c, current.version);
   }
+  if (purge) {
+    const relationship = await c.env.APP_DB.prepare(
+      `SELECT 1 AS found
+       FROM person_relationship
+       WHERE issuer = ? AND entityCollection = ? AND entityId = ?
+       LIMIT 1`,
+    ).bind(
+      c.env.IDP_ISSUER,
+      scope.collection,
+      id,
+    ).first<{ found: number }>();
+    if (relationship) {
+      return c.json({ error: "entity_has_relationships" }, 409, {
+        "Cache-Control": "no-store",
+      });
+    }
+  }
   const now = new Date().toISOString();
   const mutation = purge
     ? c.env.APP_DB.prepare(

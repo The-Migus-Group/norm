@@ -1,7 +1,7 @@
 {
   "name": "@the-migus-group/norm-api",
   "version": "0.13.0",
-  "description": "Cloudflare D1 membership API for Norm-backed applications",
+  "description": "Cloudflare D1 membership and relationship API for Norm-backed applications",
   "type": "module",
   "license": "Apache-2.0",
   "private": true,
