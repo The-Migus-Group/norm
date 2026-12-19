@@ -75,6 +75,11 @@ The membership Worker owns:
 
 - membership applications and approvals;
 - active, pending, expired, and disabled membership states;
+- tenant-scoped people, verified emails, external identifiers, and audited
+  person merges;
+- generic person-to-entity relations for subscribers, attendees, donors,
+  sponsors, and integration-defined lifecycles;
+- Stripe event ingestion and person/payment reconciliation;
 - member, delegate-admin, and tenant-admin roles;
 - profile and communication preferences;
 - member directory listing consent, which is opt-in and set only by the member;
@@ -97,6 +102,13 @@ Being authenticated is not sufficient for member or admin access:
 
 The application Worker has no identity signing keys, Better Auth secrets, or
 identity D1 binding.
+
+Membership is an authorization relation, not the canonical customer or contact
+record. A person can progress from unverified contact to verified email, IdP
+identity, membership, and later non-member without losing newsletter, event,
+donor, sponsor, or payment relations. See
+[People and relationships](./people-and-relationships.md) for the lifecycle and
+integration model.
 
 ### Browser client: `@the-migus-group/norm-sdk`
 

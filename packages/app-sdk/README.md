@@ -8,7 +8,8 @@ It provides:
 - a typed JSON API client with DPoP-bound token attachment and explicit errors;
 - an OIDC public-client flow using authorization code and PKCE `S256`;
 - a temporary Supabase token-provider adapter;
-- a typed membership client.
+- a typed membership client;
+- a typed person, relationship, and payment client;
 - a typed generic-collection client for public, member, and admin projections.
 - a single OIDC resource access token containing a membership snapshot and
   membership-version invalidation;
@@ -113,8 +114,45 @@ data, and no token values in telemetry or persistent storage.
 - `adminUpdateRoute()` for custom subject routing or reset to active tenant
   administrators.
 
-Contact submissions are accepted asynchronously and do not store the visitor
-message in the membership database.
+Contact submissions are accepted asynchronously. The visitor message is held in
+the tenant outbox only until delivery and retention cleanup.
+
+## Person and relationship APIs
+
+`RelationshipsClient` exposes the lifecycle that is intentionally separate
+from membership authorization:
+
+- `subscribe()` for a Turnstile-protected newsletter opt-in;
+- `unsubscribe()` for a generic, email-confirmed withdrawal;
+- `registerForEvent()` for a public event registration;
+- `confirmAction()` for the signed email confirmation action;
+- `me()` for the authenticated person's emails, relationships, memberships,
+  and payments;
+- admin person query/create, identifier, relationship, state-transition, and
+  merge operations;
+- payment query and explicit tenant-admin reconciliation.
+
+Events, newsletter lists, campaigns, sponsorship packages, and other objects
+use `EntitiesClient`. Relationships refer to those collection IDs, so an
+integration can add a new object type without changing the person schema:
+
+```ts
+const api = new ApiClient({ baseUrl: apiOrigin });
+const relationships = new RelationshipsClient(api);
+
+await relationships.subscribe({
+  email,
+  listId,
+  consent: true,
+  turnstileToken,
+});
+
+await relationships.registerForEvent(eventId, {
+  email,
+  attendeeCount: 2,
+  turnstileToken,
+});
+```
 
 Create the client stack with an explicit API resource:
 
