@@ -48,6 +48,9 @@ remain private product operations. See [CONTRIBUTING.md](CONTRIBUTING.md) for
 the contribution boundary and [SECURITY.md](SECURITY.md) for private
 vulnerability reporting.
 
+Release maintainers should follow the
+[release credential rotation runbook](docs/release-credentials.md).
+
 ## Domain model
 
 `IDP_ISSUER` and `APP_ORIGIN` are deployment configuration, not source
