@@ -1,0 +1,17 @@
+ENVIRONMENT="development"
+IDP_ISSUER="http://localhost:8791"
+APP_ORIGIN="http://localhost:8791"
+LOG_LEVEL="debug"
+MAIL_FROM="no-reply@example.com"
+MAIL_PROVIDER="test"
+IDP_OIDC_CLIENT_ID="local-oidc-client"
+IDP_REDIRECT_URI="http://127.0.0.1:9393/callback"
+BETTER_AUTH_SECRET="replace-with-at-least-32-random-characters"
+BETTER_AUTH_SECRETS=""
+TEST_AUTH_SECRET="replace-with-random-local-test-secret"
+# Allow magic-link sign-up for unknown emails (per-tenant; default off):
+# ALLOW_PUBLIC_SIGNUP="true"
+# Require magic links to be opened in the browser that requested them (default on):
+# ENFORCE_SAME_BROWSER="false"
+# Production only:
+# SENDGRID_API_KEY="..."

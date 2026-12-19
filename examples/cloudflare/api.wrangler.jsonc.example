@@ -1,0 +1,74 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "replace-with-member-api-worker-name",
+  "account_id": "replace-with-cloudflare-account-id",
+  "main": "./replace-with-extracted-norm-api/dist/worker/worker.js",
+  "compatibility_date": "2026-11-25",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": false,
+  "preview_urls": false,
+  "upload_source_maps": true,
+  "vars": {
+    "BUILD_VERSION": "replace-with-norm-version",
+    "ENVIRONMENT": "production",
+    "IDP_ISSUER": "https://idp.example.invalid",
+    "IDP_CLIENT_ID": "replace-with-oidc-client-id",
+    "TENANT_ID": "replace-with-deployment-id",
+    "TENANT_NAME": "replace-with-display-name",
+    "ENTITY_COLLECTIONS_JSON": "{}",
+    "MEMBER_API_ORIGIN": "https://api.example.invalid",
+    "SESSION_ACCESS_SECONDS": "900",
+    "SESSION_REFRESH_SECONDS": "2592000",
+    "SESSION_IDLE_SECONDS": "43200",
+    "SESSION_MAX_SECONDS": "604800",
+    "ALLOWED_ORIGINS": "replace-with-allowed-app-origin"
+  },
+  "d1_databases": [
+    {
+      "binding": "APP_DB",
+      "database_name": "replace-with-member-database-name",
+      "database_id": "replace-with-member-database-id",
+      "migrations_dir": "./replace-with-extracted-norm-api/migrations"
+    }
+  ],
+  "services": [
+    {
+      "binding": "IDP_FETCHER",
+      "service": "replace-with-idp-worker-name"
+    }
+  ],
+  "ratelimits": [
+    {
+      "name": "MEMBER_API_IP_RATE_LIMIT",
+      "namespace_id": "replace-with-member-ip-rate-limit-id",
+      "simple": { "limit": 60, "period": 60 }
+    },
+    {
+      "name": "MEMBER_API_RATE_LIMIT",
+      "namespace_id": "replace-with-member-rate-limit-id",
+      "simple": { "limit": 300, "period": 60 }
+    },
+    {
+      "name": "CONTACT_RATE_LIMIT",
+      "namespace_id": "replace-with-contact-rate-limit-id",
+      "simple": { "limit": 5, "period": 60 }
+    }
+  ],
+  "triggers": {
+    "crons": ["*/5 * * * *", "20 3 * * *"]
+  },
+  "routes": [
+    {
+      "pattern": "api.example.invalid",
+      "custom_domain": true
+    }
+  ],
+  "observability": {
+    "enabled": true,
+    "head_sampling_rate": 1,
+    "logs": {
+      "enabled": true,
+      "invocation_logs": true
+    }
+  }
+}

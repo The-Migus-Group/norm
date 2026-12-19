@@ -1,0 +1,76 @@
+name = "norm-idp"
+main = "src/worker.ts"
+compatibility_date = "2026-07-08"
+compatibility_flags = ["nodejs_compat"]
+workers_dev = false
+preview_urls = false
+
+[vars]
+BUILD_VERSION = "development"
+ENVIRONMENT = "development"
+IDP_ISSUER = "http://localhost:8791"
+APP_ORIGIN = "http://localhost:8791"
+LOG_LEVEL = "debug"
+MAIL_FROM = "no-reply@example.com"
+IDP_OIDC_CLIENT_ID = "TBD-CUSTOMER-OIDC-CLIENT"
+IDP_REDIRECT_URI = "TBD-EXACT-RP-CALLBACK"
+MEMBER_API_ORIGIN = "http://localhost:8787"
+MAIL_PROVIDER = "test"
+
+[dev]
+port = 8791
+local_protocol = "http"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "norm-idp-local"
+database_id = "local"
+migrations_dir = "migrations"
+
+[[ratelimits]]
+name = "MAGIC_LINK_IP_RATE_LIMIT"
+namespace_id = "4101"
+simple = { limit = 30, period = 60 }
+
+[[ratelimits]]
+name = "MAGIC_LINK_EMAIL_RATE_LIMIT"
+namespace_id = "4102"
+simple = { limit = 5, period = 60 }
+
+[[ratelimits]]
+name = "PASSKEY_RATE_LIMIT"
+namespace_id = "4103"
+simple = { limit = 20, period = 60 }
+
+[[ratelimits]]
+name = "TOKEN_IP_RATE_LIMIT"
+namespace_id = "4104"
+simple = { limit = 30, period = 60 }
+
+[[ratelimits]]
+name = "TOKEN_CLIENT_RATE_LIMIT"
+namespace_id = "4105"
+simple = { limit = 20, period = 60 }
+
+[[ratelimits]]
+name = "USERINFO_IP_RATE_LIMIT"
+namespace_id = "4106"
+simple = { limit = 300, period = 60 }
+
+[[queues.producers]]
+binding = "EMAIL_QUEUE"
+queue = "norm-idp-local-magic-link"
+
+[[queues.consumers]]
+queue = "norm-idp-local-magic-link"
+max_batch_size = 1
+max_batch_timeout = 1
+max_retries = 5
+dead_letter_queue = "norm-idp-local-magic-link-dlq"
+
+[assets]
+directory = "dist/browser"
+binding = "ASSETS"
+
+[triggers]
+crons = ["15 3 * * *"]

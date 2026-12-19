@@ -1,0 +1,112 @@
+name: Release Norm
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Existing vX.Y.Z tag whose assets should be rebuilt
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-norm-main
+  cancel-in-progress: false
+
+jobs:
+  release-please:
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      (github.event_name != 'workflow_dispatch' || inputs.release_tag == '')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      release_created: ${{ steps.release.outputs.release_created }}
+      release_tag: ${{ steps.release.outputs.tag_name }}
+    steps:
+      - name: Create short-lived release token
+        id: release-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc
+        with:
+          app-id: ${{ vars.NORM_RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.NORM_RELEASE_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+      - name: Create or update release pull request
+        id: release
+        uses: googleapis/release-please-action@668c1de704f17c706ec89857d41bc761a4835d9a
+        with:
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
+          target-branch: main
+          token: ${{ steps.release-token.outputs.token }}
+
+  publish-assets:
+    needs: release-please
+    if: >-
+      always() &&
+      github.ref == 'refs/heads/main' &&
+      (
+        needs.release-please.outputs.release_created == 'true' ||
+        (github.event_name == 'workflow_dispatch' && inputs.release_tag != '')
+      )
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      attestations: write
+      contents: write
+      id-token: write
+    env:
+      RELEASE_TAG: ${{ inputs.release_tag || needs.release-please.outputs.release_tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+          ref: ${{ env.RELEASE_TAG }}
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          cache: pnpm
+          node-version: "24"
+      - name: Validate release tag and source
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          pnpm release:check --tag="$RELEASE_TAG"
+          git config --local credential.helper '!gh auth git-credential'
+      - name: Fetch main for ancestry check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git fetch --no-tags origin main
+          git merge-base --is-ancestor "$RELEASE_TAG" origin/main
+          test "$(gh release view "$RELEASE_TAG" --json tagName --jq .tagName)" = "$RELEASE_TAG"
+      - name: Install
+        run: pnpm install --frozen-lockfile
+      - name: Verify
+        run: pnpm verify
+      - name: Package release assets
+        run: |
+          SOURCE_SHA="$(git rev-parse HEAD)"
+          pnpm release:artifacts --source-commit="$SOURCE_SHA"
+      - name: Verify release artifacts
+        run: pnpm release:verify --source-commit="$(git rev-parse HEAD)"
+      - name: Publish SDK package
+        if: vars.NORM_NPM_PUBLISH_ENABLED == 'true'
+        working-directory: packages/app-sdk
+        run: npm publish --provenance --access public
+      - name: Attest release assets
+        if: vars.NORM_GITHUB_ATTESTATIONS_ENABLED == 'true'
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6
+        with:
+          subject-path: release-artifacts/*
+      - name: Upload release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$RELEASE_TAG" release-artifacts/* --clobber

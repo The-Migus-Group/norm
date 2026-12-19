@@ -1,0 +1,59 @@
+# Norm
+
+Standalone, configurable OpenID Connect identity provider for passwordless
+customer deployments.
+
+## Requirements
+
+- Node.js 22+
+- pnpm 10
+- Cloudflare Wrangler
+
+## Install and verify
+
+```bash
+pnpm install
+pnpm verify
+```
+
+The deployable package is [`packages/idp`](packages/idp). Start with its
+[README](packages/idp/README.md), then review the package
+[self-hosting Cloudflare guide](docs/self-hosting-cloudflare.md) before
+configuring a staging or production deployment.
+
+Verified release archives include the IdP, membership API, and installable SDK.
+The release workflow publishes a versioned manifest, checksums, and CycloneDX
+SBOM alongside the archives.
+
+The fast inner loop for local development, the enforced coverage lanes, and
+the `pnpm e2e` roundtrip are described in the
+[dev loop guide](docs/dev-loop.md).
+
+The complete identity, application API, browser SDK, trust-boundary, session,
+and deployment design is documented in the
+[Norm application platform architecture](docs/application-platform-architecture.md).
+
+The phased plan for publishing the Norm runtime while moving managed-service
+operations into a private `norm-cloud` repository is documented in the
+[Norm Open-Source Split Program](docs/specs/open-source-split-program.md).
+
+## License and support boundary
+
+Norm is licensed under the [Apache License 2.0](LICENSE). The public project
+covers the runtime, migration archives, verification tooling, and SDK.
+
+Opening an issue or contribution does not create a managed-service SLA.
+Managed tenant provisioning, deployment orchestration, and operator controls
+remain private product operations. See [CONTRIBUTING.md](CONTRIBUTING.md) for
+the contribution boundary and [SECURITY.md](SECURITY.md) for private
+vulnerability reporting.
+
+## Domain model
+
+`IDP_ISSUER` and `APP_ORIGIN` are deployment configuration, not source
+constants. Non-development environments require one canonical HTTPS origin.
+The passkey RP ID is derived from that issuer hostname, and CSRF, discovery,
+callback, JWT, cookie, and WebAuthn behavior use the same configured origin.
+
+The repository is hosted at
+[The-Migus-Group/norm](https://github.com/The-Migus-Group/norm).

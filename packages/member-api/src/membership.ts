@@ -1,0 +1,388 @@
+import type { VerifiedIdentity } from "./auth.js";
+import { pendingApplicationOutboxStatement } from "./email-outbox.js";
+import { parseMembershipRoles } from "./role-utils.js";
+
+export interface MembershipRecord {
+  id: string;
+  subject: string;
+  email: string | null;
+  displayName: string | null;
+  status: "pending" | "active" | "expired" | "disabled";
+  rolesJson: string;
+  version: number;
+}
+
+export function toMembershipResponse(record: MembershipRecord) {
+  return {
+    id: record.id,
+    subject: record.subject,
+    email: record.email,
+    displayName: record.displayName,
+    status: record.status,
+    roles: parseRoles(record.rolesJson),
+    version: record.version,
+  };
+}
+
+export async function findMembership(
+  database: D1Database,
+  issuer: string,
+  identity: VerifiedIdentity,
+): Promise<MembershipRecord | null> {
+  return database.prepare(
+    `SELECT id, subject, identityEmail AS email,
+       identityDisplayName AS displayName, status, rolesJson, version
+     FROM membership
+     WHERE issuer = ? AND subject = ?`,
+  ).bind(issuer, identity.sub).first<MembershipRecord>();
+}
+
+export interface MembershipApplicationRecord {
+  id: string;
+  subject: string;
+  email: string;
+  identityDisplayName: string | null;
+  payloadJson: string;
+  status: "pending" | "approved" | "rejected";
+}
+
+export async function findMembershipApplication(
+  database: D1Database,
+  issuer: string,
+  identity: VerifiedIdentity,
+): Promise<MembershipApplicationRecord | null> {
+  return database.prepare(
+    `SELECT id, subject, identityEmail AS email, identityDisplayName,
+       payloadJson, status
+     FROM membership_application
+     WHERE issuer = ? AND subject = ?`,
+  ).bind(issuer, identity.sub).first<MembershipApplicationRecord>();
+}
+
+// The export reads a member's own records. It selects only what the export
+// returns, so it does not widen the shared finders used by other routes. The
+// application is read even when there is no membership, because a pending
+// applicant still owns the data they submitted.
+export async function findAccountExportRows(
+  database: D1Database,
+  issuer: string,
+  identity: VerifiedIdentity,
+): Promise<{
+  membership: {
+    status: "pending" | "active" | "expired" | "disabled";
+    rolesJson: string;
+    version: number;
+    createdAt: string;
+    updatedAt: string;
+  } | null;
+  application: {
+    status: "pending" | "approved" | "rejected";
+    payloadJson: string;
+    createdAt: string;
+    updatedAt: string;
+  } | null;
+}> {
+  const membership = await database.prepare(
+    `SELECT status, rolesJson, version, createdAt, updatedAt
+     FROM membership
+     WHERE issuer = ? AND subject = ?`,
+  ).bind(issuer, identity.sub).first<{
+    status: "pending" | "active" | "expired" | "disabled";
+    rolesJson: string;
+    version: number;
+    createdAt: string;
+    updatedAt: string;
+  }>();
+  const application = await database.prepare(
+    `SELECT status, payloadJson, createdAt, updatedAt
+     FROM membership_application
+     WHERE issuer = ? AND subject = ?`,
+  ).bind(issuer, identity.sub).first<{
+    status: "pending" | "approved" | "rejected";
+    payloadJson: string;
+    createdAt: string;
+    updatedAt: string;
+  }>();
+  return { membership, application };
+}
+
+export function toPendingMembershipResponse(
+  application: MembershipApplicationRecord,
+) {
+  const payload = JSON.parse(application.payloadJson) as Record<string, unknown>;
+  if (
+    typeof payload.firstName !== "string" ||
+    typeof payload.lastName !== "string"
+  ) {
+    throw new Error("Membership application payload is invalid");
+  }
+  // An applicant who signed in with only an email address has a blank identity
+  // name, so the name they submitted is shown instead.
+  const identityDisplayName = application.identityDisplayName?.trim();
+  return {
+    id: application.id,
+    subject: application.subject,
+    email: application.email,
+    displayName: identityDisplayName || `${payload.firstName} ${payload.lastName}`.trim(),
+    status: "pending" as const,
+    roles: [],
+    version: 0,
+  };
+}
+
+export async function saveApplication(
+  database: D1Database,
+  issuer: string,
+  identity: VerifiedIdentity,
+  payload: Record<string, unknown>,
+): Promise<string | null> {
+  if (!identity.email) throw new Error("Verified identity email is required");
+  const now = new Date().toISOString();
+  const id = crypto.randomUUID();
+  const outboxId = crypto.randomUUID();
+  const profilePayload = { ...payload };
+  delete profilePayload.email;
+  const [inserted] = await database.batch([
+    database.prepare(
+      `INSERT INTO membership_application (
+         id, issuer, subject, identityEmail, identityDisplayName, payloadJson,
+         status, createdAt, updatedAt
+       ) VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?)
+       ON CONFLICT(issuer, subject) DO UPDATE SET
+         id = excluded.id,
+         identityEmail = excluded.identityEmail,
+         identityDisplayName = excluded.identityDisplayName,
+         payloadJson = excluded.payloadJson,
+         status = 'pending',
+         updatedAt = excluded.updatedAt
+       WHERE membership_application.status = 'rejected'`,
+    ).bind(
+      id,
+      issuer,
+      identity.sub,
+      identity.email.trim().toLowerCase(),
+      identity.name?.trim() || null,
+      JSON.stringify(profilePayload),
+      now,
+      now,
+    ),
+    pendingApplicationOutboxStatement(database, {
+      id: outboxId,
+      issuer,
+      subject: identity.sub,
+      updatedAt: now,
+      now: Date.now(),
+    }),
+  ]);
+  if (inserted.meta.changes !== 1) return null;
+  return id;
+}
+
+export interface MemberProfileRecord {
+  issuer: string;
+  subject: string;
+  preferredName: string | null;
+  country: string | null;
+  employer: string | null;
+  primaryAffiliation: string | null;
+  state: string | null;
+  affiliationsJson: string;
+  jobBoardEmail: number;
+  newsletter: number;
+  directoryListing: number;
+  jobTitle: string | null;
+  city: string | null;
+  bio: string | null;
+  globalPrivacyControl: number;
+  doNotSellOrShare: number;
+  marketingConsent: number;
+  deletionRequestedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+const PROFILE_TEXT_FIELDS = [
+  "preferredName",
+  "country",
+  "employer",
+  "primaryAffiliation",
+  "state",
+  "jobTitle",
+  "city",
+  "bio",
+] as const;
+
+const PROFILE_FLAG_FIELDS = [
+  "jobBoardEmail",
+  "newsletter",
+  "directoryListing",
+  "globalPrivacyControl",
+  "doNotSellOrShare",
+  "marketingConsent",
+] as const;
+
+export async function findMemberProfile(
+  database: D1Database,
+  issuer: string,
+  identity: VerifiedIdentity,
+): Promise<MemberProfileRecord | null> {
+  return database.prepare(
+    `SELECT issuer, subject, preferredName, country, employer, primaryAffiliation,
+      state, affiliationsJson, jobBoardEmail, newsletter, directoryListing,
+      jobTitle, city, bio, globalPrivacyControl, doNotSellOrShare, marketingConsent,
+      deletionRequestedAt,
+      createdAt, updatedAt
+     FROM member_profile
+     WHERE issuer = ? AND subject = ?`,
+  ).bind(issuer, identity.sub).first<MemberProfileRecord>();
+}
+
+export async function upsertMemberProfile(
+  database: D1Database,
+  issuer: string,
+  identity: VerifiedIdentity,
+  payload: Record<string, unknown>,
+): Promise<MemberProfileRecord | null> {
+  const now = new Date().toISOString();
+  const existing = await findMemberProfile(database, issuer, identity);
+  const has = (field: string) => Object.hasOwn(payload, field);
+  await database.prepare(
+    `INSERT INTO member_profile (
+       issuer, subject, ${PROFILE_TEXT_FIELDS.join(", ")}, affiliationsJson,
+       ${PROFILE_FLAG_FIELDS.join(", ")}, createdAt, updatedAt
+     ) VALUES (${Array(PROFILE_TEXT_FIELDS.length + PROFILE_FLAG_FIELDS.length + 5)
+       .fill("?").join(", ")})
+     ON CONFLICT(issuer, subject) DO UPDATE SET
+       ${PROFILE_TEXT_FIELDS.map((field) => `${field} = excluded.${field}`).join(",\n       ")},
+       affiliationsJson = excluded.affiliationsJson,
+       ${PROFILE_FLAG_FIELDS.map((field) => `${field} = excluded.${field}`).join(",\n       ")},
+       updatedAt = excluded.updatedAt`,
+  ).bind(
+    issuer,
+    identity.sub,
+    // An omitted field keeps its stored value; a present value replaces it.
+    ...PROFILE_TEXT_FIELDS.map((field) =>
+      has(field)
+        ? typeof payload[field] === "string" ? payload[field] as string : null
+        : existing?.[field] ?? null
+    ),
+    JSON.stringify(
+      has("affiliations") && Array.isArray(payload.affiliations)
+        ? payload.affiliations
+        : existing
+          ? JSON.parse(existing.affiliationsJson) as string[]
+          : [],
+    ),
+    // A flag is stored only for an explicit boolean true. An omitted field
+    // keeps its stored value, and a missing profile row can never turn a
+    // preference or a consent on.
+    ...PROFILE_FLAG_FIELDS.map((field) =>
+      (has(field) ? payload[field] === true : existing?.[field] === 1) ? 1 : 0
+    ),
+    now,
+    now,
+  ).run();
+  return findMemberProfile(database, issuer, identity);
+}
+
+export interface AdminProfileUpdate {
+  country?: string | null;
+  state?: string | null;
+  employer?: string | null;
+  primaryAffiliation?: string | null;
+}
+
+const PROFILE_COLUMNS = [
+  "country",
+  "state",
+  "employer",
+  "primaryAffiliation",
+] as const;
+
+// An administrator corrects specific profile fields. Omitted columns are
+// preserved.
+export async function updateMemberProfileFields(
+  database: D1Database,
+  issuer: string,
+  subject: string,
+  update: AdminProfileUpdate,
+): Promise<MemberProfileRecord | null> {
+  const now = new Date().toISOString();
+  const columns = PROFILE_COLUMNS.filter((column) => update[column] !== undefined);
+  if (columns.length === 0) return findMemberProfileBySubject(database, issuer, subject);
+  const sets = columns.map((column) => `${column} = ?`).join(", ");
+  const values = columns.map((column) => update[column] ?? null);
+  const changed = await database.prepare(
+    `UPDATE member_profile SET ${sets}, updatedAt = ?
+     WHERE issuer = ? AND subject = ?`,
+  ).bind(...values, now, issuer, subject).run();
+  if (changed.meta.changes === 0) {
+    await database.prepare(
+      `INSERT INTO member_profile (
+         issuer, subject, ${columns.join(", ")}, createdAt, updatedAt
+       ) VALUES (${["issuer", "subject", ...columns, "createdAt", "updatedAt"]
+         .map(() => "?").join(", ")})`,
+    ).bind(
+      issuer,
+      subject,
+      ...values,
+      now,
+      now,
+    ).run();
+  }
+  return findMemberProfileBySubject(database, issuer, subject);
+}
+
+async function findMemberProfileBySubject(
+  database: D1Database,
+  issuer: string,
+  subject: string,
+): Promise<MemberProfileRecord | null> {
+  return database.prepare(
+    `SELECT issuer, subject, preferredName, country, state, employer,
+      primaryAffiliation, affiliationsJson, jobBoardEmail, newsletter,
+      directoryListing, jobTitle, city, bio, globalPrivacyControl, doNotSellOrShare,
+      marketingConsent, deletionRequestedAt,
+      createdAt, updatedAt
+     FROM member_profile
+     WHERE issuer = ? AND subject = ?`,
+  ).bind(issuer, subject).first<MemberProfileRecord>();
+}
+
+export async function requestAccountDeletion(
+  database: D1Database,
+  issuer: string,
+  identity: VerifiedIdentity,
+): Promise<void> {
+  const now = new Date().toISOString();
+  await database.prepare(
+    `INSERT INTO member_profile (
+       issuer, subject, affiliationsJson,
+       jobBoardEmail, newsletter, deletionRequestedAt, createdAt, updatedAt
+     ) VALUES (?, ?, '[]', 0, 0, ?, ?, ?)
+     ON CONFLICT(issuer, subject) DO UPDATE SET
+       deletionRequestedAt = excluded.deletionRequestedAt,
+       updatedAt = excluded.updatedAt`,
+  ).bind(
+    issuer,
+    identity.sub,
+    now,
+    now,
+    now,
+  ).run();
+  await database.prepare(
+    `INSERT INTO admin_audit (
+       id, issuer, actorSubject, action, targetSubject, detailsJson, createdAt
+     ) VALUES (?, ?, ?, 'account_deletion_requested', ?, '{}', ?)`,
+  ).bind(
+    crypto.randomUUID(),
+    issuer,
+    identity.sub,
+    identity.sub,
+    now,
+  ).run();
+}
+
+function parseRoles(value: string): string[] {
+  return parseMembershipRoles(value);
+}

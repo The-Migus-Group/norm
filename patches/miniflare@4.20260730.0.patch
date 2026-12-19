@@ -1,0 +1,15 @@
+diff --git a/package.json b/package.json
+index 595eac427debfe285577ad3ae7671155b3f5ff7a..fe7e5a6cf26dddbe1ed48117e9f53e8db50363e1 100644
+--- a/package.json
++++ b/package.json
+@@ -35,8 +35,8 @@
+   },
+   "dependencies": {
+     "@cspotcode/source-map-support": "0.8.1",
+-    "sharp": "0.35.2",
+-    "undici": "7.28.0",
++    "sharp": "0.35.5",
++    "undici": "7.30.2",
+     "workerd": "1.20260730.1",
+     "ws": "8.21.0",
+     "youch": "4.1.0-beta.10"

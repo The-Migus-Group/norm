@@ -1,0 +1,109 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "replace-with-idp-worker-name",
+  "account_id": "replace-with-cloudflare-account-id",
+  "main": "./replace-with-extracted-norm-idp/dist/worker/worker.js",
+  "compatibility_date": "2026-11-25",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": false,
+  "preview_urls": false,
+  "vars": {
+    "BUILD_VERSION": "replace-with-norm-version",
+    "ENVIRONMENT": "production",
+    "IDP_ISSUER": "https://idp.example.invalid",
+    "APP_ORIGIN": "https://idp.example.invalid",
+    "WEB_ORIGINS": "https://app.example.invalid",
+    "LOG_LEVEL": "info",
+    "MAIL_FROM": "no-reply@example.invalid",
+    "MAIL_PROVIDER": "sendgrid",
+    "IDP_OIDC_CLIENT_ID": "replace-with-oidc-client-id",
+    "IDP_REDIRECT_URI": "https://app.example.invalid/auth/callback",
+    "MEMBER_API_ORIGIN": "https://api.example.invalid",
+    "ALLOW_PUBLIC_SIGNUP": "false",
+    "ENFORCE_SAME_BROWSER": "true"
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "replace-with-idp-database-name",
+      "database_id": "replace-with-idp-database-id",
+      "migrations_dir": "./replace-with-extracted-norm-idp/migrations"
+    }
+  ],
+  "assets": {
+    "directory": "./replace-with-extracted-norm-idp/dist/browser",
+    "binding": "ASSETS"
+  },
+  "services": [
+    {
+      "binding": "MEMBER_API",
+      "service": "replace-with-member-api-worker-name"
+    }
+  ],
+  "ratelimits": [
+    {
+      "name": "MAGIC_LINK_IP_RATE_LIMIT",
+      "namespace_id": "replace-with-magic-ip-rate-limit-id",
+      "simple": { "limit": 30, "period": 60 }
+    },
+    {
+      "name": "MAGIC_LINK_EMAIL_RATE_LIMIT",
+      "namespace_id": "replace-with-magic-email-rate-limit-id",
+      "simple": { "limit": 5, "period": 60 }
+    },
+    {
+      "name": "PASSKEY_RATE_LIMIT",
+      "namespace_id": "replace-with-passkey-rate-limit-id",
+      "simple": { "limit": 20, "period": 60 }
+    },
+    {
+      "name": "TOKEN_IP_RATE_LIMIT",
+      "namespace_id": "replace-with-token-ip-rate-limit-id",
+      "simple": { "limit": 30, "period": 60 }
+    },
+    {
+      "name": "TOKEN_CLIENT_RATE_LIMIT",
+      "namespace_id": "replace-with-token-client-rate-limit-id",
+      "simple": { "limit": 20, "period": 60 }
+    },
+    {
+      "name": "USERINFO_IP_RATE_LIMIT",
+      "namespace_id": "replace-with-userinfo-rate-limit-id",
+      "simple": { "limit": 300, "period": 60 }
+    }
+  ],
+  "queues": {
+    "producers": [
+      {
+        "binding": "EMAIL_QUEUE",
+        "queue": "replace-with-email-queue-name"
+      }
+    ],
+    "consumers": [
+      {
+        "queue": "replace-with-email-queue-name",
+        "max_batch_size": 1,
+        "max_batch_timeout": 1,
+        "max_retries": 5,
+        "dead_letter_queue": "replace-with-email-dead-letter-queue-name"
+      }
+    ]
+  },
+  "triggers": {
+    "crons": ["15 3 * * *"]
+  },
+  "routes": [
+    {
+      "pattern": "idp.example.invalid",
+      "custom_domain": true
+    }
+  ],
+  "observability": {
+    "enabled": true,
+    "head_sampling_rate": 1,
+    "logs": {
+      "enabled": true,
+      "invocation_logs": true
+    }
+  }
+}

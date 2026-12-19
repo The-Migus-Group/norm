@@ -1,0 +1,42 @@
+{
+  "name": "@the-migus-group/norm",
+  "version": "0.13.0",
+  "license": "Apache-2.0",
+  "private": true,
+  "packageManager": "pnpm@10.33.0",
+  "scripts": {
+    "build": "pnpm --filter @the-migus-group/norm-idp build && pnpm --filter @the-migus-group/norm-sdk build && pnpm --filter @the-migus-group/norm-api build",
+    "deploy:idp": "pnpm exec wrangler deploy --config",
+    "deploy:api": "pnpm exec wrangler deploy --config",
+    "release:check": "node scripts/release-version.mjs",
+    "release:artifacts": "node scripts/release-artifacts.mjs build",
+    "release:build": "pnpm build && pnpm release:artifacts",
+    "release:verify": "node scripts/release-artifacts.mjs verify",
+    "verify:idp:deployment": "node scripts/verify-idp-deployment.mjs",
+    "verify:member-api:deployment": "node scripts/verify-member-api-deployment.mjs",
+    "lint": "pnpm --filter @the-migus-group/norm-idp lint && pnpm --filter @the-migus-group/norm-sdk lint && pnpm --filter @the-migus-group/norm-api lint",
+    "lint:md": "markdownlint-cli2 \"README.md\" \"CONTRIBUTING.md\" \"CODE_OF_CONDUCT.md\" \"SPEC.md\" \"docs/**/*.md\" \"packages/idp/*.md\" \"packages/member-api/*.md\" \"packages/app-sdk/*.md\" \"examples/**/*.md\"",
+    "test": "pnpm --filter @the-migus-group/norm-idp test && pnpm --filter @the-migus-group/norm-sdk test && pnpm --filter @the-migus-group/norm-api test",
+    "test:coverage": "pnpm --filter @the-migus-group/norm-idp test:coverage && pnpm --filter @the-migus-group/norm-sdk test:coverage && pnpm --filter @the-migus-group/norm-api test:coverage",
+    "test:integration": "pnpm --filter @the-migus-group/norm-idp test:integration",
+    "e2e": "node scripts/run-oidc-roundtrip.mjs",
+    "test:roundtrip": "pnpm --filter @the-migus-group/norm-idp test:roundtrip",
+    "test:security-exceptions": "node --test scripts/security-exceptions.spec.mjs",
+    "test:actions-security": "node --test scripts/validate-actions-security.spec.mjs",
+    "test:security-audit": "node --test scripts/security-audit.spec.mjs",
+    "test:release-artifacts": "node --test scripts/release-artifacts.spec.mjs",
+    "test:release-context": "node --test scripts/is-main-module.spec.mjs scripts/validate-d1-migrations.spec.mjs scripts/release-artifacts.spec.mjs scripts/release-version.spec.mjs scripts/run-oidc-roundtrip.spec.mjs scripts/verify-idp-deployment.spec.mjs",
+    "validate:security-exceptions": "node scripts/security-exceptions.mjs",
+    "validate:actions-security": "node scripts/validate-actions-security.mjs",
+    "audit:security": "node scripts/security-audit.mjs",
+    "typecheck": "pnpm --filter @the-migus-group/norm-idp typecheck && pnpm --filter @the-migus-group/norm-sdk typecheck && pnpm --filter @the-migus-group/norm-api typecheck",
+    "verify": "pnpm lint && pnpm lint:md && pnpm release:check && pnpm validate:actions-security && pnpm validate:security-exceptions && pnpm knip && pnpm typecheck && pnpm test:security-exceptions && pnpm test:actions-security && pnpm test:security-audit && pnpm test:release-context && pnpm test:coverage && pnpm test:integration && pnpm build"
+  },
+  "devDependencies": {
+    "@vitest/coverage-v8": "catalog:",
+    "ajv": "catalog:",
+    "knip": "catalog:",
+    "markdownlint-cli2": "catalog:",
+    "wrangler": "catalog:"
+  }
+}

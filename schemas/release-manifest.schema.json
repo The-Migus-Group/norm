@@ -1,0 +1,177 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://norm.example/schemas/release-manifest.schema.json",
+  "title": "Norm release manifest",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "normVersion",
+    "sourceCommit",
+    "idp",
+    "api",
+    "sdk",
+    "minimumWrangler",
+    "minimumCompatibilityDate",
+    "migrationBaseline"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "const": 1
+    },
+    "normVersion": {
+      "$ref": "#/$defs/semver"
+    },
+    "sourceCommit": {
+      "type": "string",
+      "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$"
+    },
+    "idp": {
+      "$ref": "#/$defs/idpArtifact"
+    },
+    "api": {
+      "$ref": "#/$defs/apiArtifact"
+    },
+    "sdk": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "archive",
+        "package",
+        "entryPoint",
+        "typesEntryPoint",
+        "sha256",
+        "bytes"
+      ],
+      "properties": {
+        "archive": {
+          "$ref": "#/$defs/relativePath"
+        },
+        "package": {
+          "$ref": "#/$defs/relativePath"
+        },
+        "entryPoint": {
+          "$ref": "#/$defs/relativePath"
+        },
+        "typesEntryPoint": {
+          "$ref": "#/$defs/relativePath"
+        },
+        "sha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "bytes": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
+    "minimumWrangler": {
+      "$ref": "#/$defs/semver"
+    },
+    "minimumCompatibilityDate": {
+      "type": "string",
+      "format": "date"
+    },
+    "migrationBaseline": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "idp",
+        "api"
+      ],
+      "properties": {
+        "idp": {
+          "$ref": "#/$defs/relativePath"
+        },
+        "api": {
+          "$ref": "#/$defs/relativePath"
+        }
+      }
+    }
+  },
+  "$defs": {
+    "relativePath": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^(?!/)(?!\\.\\.?/)(?!.*(?:^|/)\\.\\.(?:/|$))[A-Za-z0-9._@-]+(?:/[A-Za-z0-9._@-]+)*$"
+    },
+    "semver": {
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(?:-[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)?(?:\\+[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)?$"
+    },
+    "sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "idpArtifact": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "archive",
+        "entryPoint",
+        "assets",
+        "migrations",
+        "configuration",
+        "sha256",
+        "bytes"
+      ],
+      "properties": {
+        "archive": {
+          "$ref": "#/$defs/relativePath"
+        },
+        "entryPoint": {
+          "$ref": "#/$defs/relativePath"
+        },
+        "assets": {
+          "$ref": "#/$defs/relativePath"
+        },
+        "migrations": {
+          "$ref": "#/$defs/relativePath"
+        },
+        "configuration": {
+          "$ref": "#/$defs/relativePath"
+        },
+        "sha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "bytes": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
+    "apiArtifact": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "archive",
+        "entryPoint",
+        "migrations",
+        "configuration",
+        "sha256",
+        "bytes"
+      ],
+      "properties": {
+        "archive": {
+          "$ref": "#/$defs/relativePath"
+        },
+        "entryPoint": {
+          "$ref": "#/$defs/relativePath"
+        },
+        "migrations": {
+          "$ref": "#/$defs/relativePath"
+        },
+        "configuration": {
+          "$ref": "#/$defs/relativePath"
+        },
+        "sha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "bytes": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    }
+  }
+}

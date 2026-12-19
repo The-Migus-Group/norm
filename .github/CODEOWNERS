@@ -1,0 +1,20 @@
+# Repository security and release controls
+/.github/ @amigus
+/package.json @amigus
+/pnpm-workspace.yaml @amigus
+/pnpm-lock.yaml @amigus
+/security-exceptions.json @amigus
+/security-exceptions.schema.json @amigus
+
+# Authentication, authorization, and identity data
+/packages/idp/src/auth.ts @amigus
+/packages/idp/src/env.ts @amigus
+/packages/idp/src/worker.ts @amigus
+/packages/idp/migrations/ @amigus
+/packages/member-api/src/ @amigus
+/packages/member-api/migrations/ @amigus
+
+# Deployment and tenant configuration
+/scripts/ @amigus
+/docs/specs/security-launch-*.md @amigus
+/docs/specs/security-launch-program.md @amigus

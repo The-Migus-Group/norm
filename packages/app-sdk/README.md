@@ -1,0 +1,185 @@
+# Norm application SDK
+
+`@the-migus-group/norm-sdk` is the browser-side boundary for authentication and tenant
+application APIs.
+
+It provides:
+
+- a typed JSON API client with DPoP-bound token attachment and explicit errors;
+- an OIDC public-client flow using authorization code and PKCE `S256`;
+- a temporary Supabase token-provider adapter;
+- a typed membership client.
+- a typed generic-collection client for public, member, and admin projections.
+- a single OIDC resource access token containing a membership snapshot and
+  membership-version invalidation;
+- generated tenant API metadata, Copilot instructions, and an admin skill.
+
+Application components must not import Supabase, call a provider URL, or use a
+database credential. New backend capabilities belong behind this client.
+
+For a public or SSR collection loader, construct `ApiClient` without a token
+provider. To intentionally force the public projection even when a member token
+is available, pass `auth: "none"` to the list call:
+
+```ts
+const entities = new EntitiesClient(
+  new ApiClient({ baseUrl: apiOrigin }),
+);
+const page = await entities.list<Job>("jobs", {
+  status: "published",
+  sort: "data.closes",
+  filters: { "data.workMode": "remote" },
+  auth: "none",
+});
+```
+
+`EntitiesClient.create()`, `update()`, and `delete()` use the administrator
+mutation contract. `update()` and `delete()` accept an optional expected entity
+version, which is sent as `If-Match` and maps a concurrent update to the API
+client's `precondition_failed` error.
+
+## Install
+
+The release archive is a self-contained npm package with compiled JavaScript
+and declarations:
+
+```bash
+pnpm add ./norm-sdk-X.Y.Z.tar.gz
+```
+
+Replace `X.Y.Z` with the version in the verified release manifest. The package
+has no runtime dependency on Norm deployment tooling or a tenant repository.
+
+From source:
+
+```bash
+pnpm --filter @the-migus-group/norm-sdk build
+```
+
+## Security model
+
+The SDK implements a public OIDC browser client with no client secret:
+
+- state and PKCE verifier values are scoped to a short-lived authorization
+  attempt and removed after callback validation;
+- the callback nonce is validated against a signature-checked ES256 ID token;
+- DPoP proofs use a non-extractable ES256 private key persisted through
+  IndexedDB, with exact method, normalized URL, token-hash, and unique-jti
+  binding;
+- access and refresh tokens are scoped to `sessionStorage`;
+- concurrent refreshes are deduplicated and refresh-token rotation is
+  preserved;
+- logout revokes the refresh grant, clears the self-contained access token,
+  and invokes OIDC end-session; application logout also revokes the
+  server-owned app session;
+- the OIDC resource token carries the membership snapshot and remains the only
+  protected-resource access token;
+- the Cloudflare resource server locally verifies JWT signatures and DPoP,
+  enforces server-owned idle/max limits, checks current membership version, and
+  performs membership and role checks on every protected operation.
+
+This requires normal browser-application controls: a strict content security
+policy, dependency review, short access-token lifetimes, no privileged browser
+data, and no token values in telemetry or persistent storage.
+
+## Account and session APIs
+
+`MembershipClient` exposes account and session operations:
+
+- `account()` for the current profile/membership;
+- `updateAccount()` for profile and communication preferences, including the
+  `directoryListing` consent flag;
+- `updatePrivacy()` for the `globalPrivacyControl`, `doNotSellOrShare`, and
+  `marketingConsent` signals on the member's own account;
+- `exportData()` for the member's own data held by the membership API;
+- `requestDeletion()` for deletion-request review;
+- `sessionPolicy()` for tenant browser/session limits;
+- `members()` for the directory of active members who consented to be listed;
+- `updateSessionPolicy()` for tenant administrators;
+- member/application admin methods for delegated operator workflows.
+- cursor-paginated members, applications, audit records, and sessions;
+- server-side member filtering by status, role, country, and state;
+- member profile correction, application detail correction, and
+  tenant-admin member deletion;
+- identity creation/update, session revocation, and passkey administration;
+- SCIM-focused endpoint metadata for service-to-service integrations.
+
+## Contact APIs
+
+`ContactClient` exposes:
+
+- `subjects()` and `submit()` for the public, Turnstile-protected form;
+- `adminRoutes()` for tenant-admin recipient inspection;
+- `adminUpdateRoute()` for custom subject routing or reset to active tenant
+  administrators.
+
+Contact submissions are accepted asynchronously and do not store the visitor
+message in the membership database.
+
+Create the client stack with an explicit API resource:
+
+```ts
+const oidc = new OidcBrowserClient({
+  issuer,
+  clientId,
+  redirectUri,
+  resource: apiOrigin,
+});
+const api = new ApiClient({
+  baseUrl: apiOrigin,
+  getAccessToken: oidc.getAccessToken,
+  getDpopProof: (method, url, token) =>
+    oidc.createDpopProof(method, url, token),
+});
+```
+
+## Popup sign-in
+
+Embedded hosts such as preview iframes cannot navigate themselves to the
+identity provider. `signIn()` accepts a popup mode that opens the
+authorization request in a top-level popup window; the popup is first-party to
+the issuer, so framing restrictions and cookie partitioning do not apply and
+passkeys work normally.
+
+```ts
+const oidc = new OidcBrowserClient({ issuer, clientId, redirectUri, resource });
+
+// Sign-in click handler:
+await oidc.signIn(returnTo, { mode: "popup" });
+```
+
+The callback route rendered inside the popup uses the standalone relay instead
+of the full callback page. It forwards only the public authorization-response
+fields (`code`, `state`, `error`) to the opener through `postMessage` with an
+exact-origin target, then closes the popup:
+
+```ts
+import { createPopupCallbackRelay } from "@the-migus-group/norm-sdk";
+
+createPopupCallbackRelay();
+```
+
+The opener performs the code exchange and token storage through the normal
+`handleCallback()` validation; token material never crosses `postMessage`.
+`signIn()` in popup mode resolves after the opener-side exchange completes and
+rejects when the popup is blocked or closed before completing. Only one popup
+sign-in may run per client at a time. The exact `redirect_uri` origin must be
+registered with the identity provider exactly as in the redirect flow.
+
+Ordinary active members can manage their own profile and request deletion.
+Browser idle and maximum lifetimes are tenant-admin policy. OIDC access-token
+and refresh-token lifetimes remain IdP deployment policy and cannot be changed
+through the membership API.
+
+## Membership-application sign-in
+
+A "become a member" button is still a normal OIDC authorization-code sign-in,
+but it can be labeled. Pass `intent: "membership"` to `signIn()` and the
+identity provider's sign-in page, confirmation interstitial, and magic-link
+email all use membership-application copy ("Continue your application")
+instead of plain sign-in copy, so the applicant can tell which flow a link
+belongs to:
+
+```ts
+await oidc.signIn("/apply", { intent: "membership" });
+```
