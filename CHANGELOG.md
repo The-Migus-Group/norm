@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.14.0](https://github.com/The-Migus-Group/norm/compare/v0.13.0...v0.14.0) (2026-12-20)
+
+
+### Features
+
+* add canonical people workflows and self-hosting ([#8](https://github.com/The-Migus-Group/norm/issues/8)) ([80e1aca](https://github.com/The-Migus-Group/norm/commit/80e1aca49f24ff604f7164e93794a0db2527ddd0))
+
 ## [0.13.0](https://github.com/The-Migus-Group/norm/compare/v0.12.5...v0.13.0) (2026-12-18)
 
 
