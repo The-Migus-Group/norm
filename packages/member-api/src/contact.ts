@@ -51,6 +51,7 @@ export const CONTACT_NAME_LIMIT = 200;
 export const CONTACT_MESSAGE_LIMIT = 8_000;
 export const CONTACT_RECIPIENT_LIMIT = 50;
 export const CONTACT_TURNSTILE_ACTION = "contact";
+export const AUDIENCE_TURNSTILE_ACTION = "audience";
 
 export class ContactRoutingError extends Error {
   constructor() {
@@ -336,6 +337,29 @@ export async function verifyContactTurnstile(input: {
   expectedHostnames: ReadonlySet<string>;
   fetchImpl?: typeof fetch;
 }): Promise<void> {
+  return verifyTurnstile(input, CONTACT_TURNSTILE_ACTION);
+}
+
+export async function verifyAudienceTurnstile(input: {
+  secret?: string;
+  token: string;
+  remoteIp: string | null;
+  expectedHostnames: ReadonlySet<string>;
+  fetchImpl?: typeof fetch;
+}): Promise<void> {
+  return verifyTurnstile(input, AUDIENCE_TURNSTILE_ACTION);
+}
+
+async function verifyTurnstile(
+  input: {
+    secret?: string;
+    token: string;
+    remoteIp: string | null;
+    expectedHostnames: ReadonlySet<string>;
+    fetchImpl?: typeof fetch;
+  },
+  expectedAction: string,
+): Promise<void> {
   if (!input.secret || input.secret.length < 16 || input.expectedHostnames.size === 0) {
     throw new TurnstileUnavailable();
   }
@@ -373,7 +397,7 @@ export async function verifyContactTurnstile(input: {
   const verification = result as Record<string, unknown>;
   if (
     verification.success !== true ||
-    verification.action !== CONTACT_TURNSTILE_ACTION ||
+    verification.action !== expectedAction ||
     typeof verification.hostname !== "string" ||
     !input.expectedHostnames.has(verification.hostname)
   ) {

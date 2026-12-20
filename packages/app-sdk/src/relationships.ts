@@ -1,0 +1,350 @@
+import type { ApiClient } from "./api-client.js";
+
+export type PersonStatus = "active" | "merged" | "suppressed" | "erased";
+export type PersonEmailStatus =
+  | "unverified"
+  | "verified"
+  | "suppressed"
+  | "merged";
+
+export interface EntityReference {
+  collection: string;
+  id: string;
+}
+
+export interface PersonSummary {
+  id: string;
+  displayName: string | null;
+  status: PersonStatus;
+  attributes: Record<string, unknown>;
+  source: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface PersonEmail {
+  id: string;
+  email: string;
+  status: PersonEmailStatus;
+  verifiedAt: string | null;
+}
+
+export interface PersonIdentifier {
+  id: string;
+  namespace: string;
+  externalId: string;
+  status: "active" | "superseded";
+  verifiedAt: string | null;
+}
+
+export interface PersonRelationship {
+  id: string;
+  personId: string;
+  relationType: string;
+  entity: EntityReference;
+  status: string;
+  attributes: Record<string, unknown>;
+  source: string;
+  externalId: string | null;
+  startsAt: string | null;
+  endsAt: string | null;
+  supersededById: string | null;
+  version: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface PersonMembership {
+  id: string;
+  subject: string;
+  email: string | null;
+  displayName: string | null;
+  status: "pending" | "active" | "expired" | "disabled";
+  roles: string[];
+  version: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface PersonPayment {
+  id: string;
+  provider: string;
+  relationshipId: string | null;
+  paymentType: string;
+  status: string;
+  amountMinor: number;
+  currency: string;
+  occurredAt: string | null;
+  reconciliationStatus: "matched" | "unmatched" | "ignored";
+}
+
+export interface PersonAggregate extends PersonSummary {
+  emails: PersonEmail[];
+  identifiers?: PersonIdentifier[];
+  relationships: PersonRelationship[];
+  memberships: PersonMembership[];
+  payments: PersonPayment[];
+}
+
+export interface PersonPage {
+  people: PersonSummary[];
+  totalCount: number;
+  nextCursor: string | null;
+}
+
+export interface PersonListOptions {
+  limit?: number;
+  cursor?: string;
+  q?: string;
+  email?: string;
+  identifier?: string;
+  namespace?: string;
+  relationType?: string;
+  entityCollection?: string;
+  entityId?: string;
+}
+
+export interface PersonCreate {
+  displayName?: string;
+  email?: string;
+  attributes?: Record<string, unknown>;
+  source?: string;
+}
+
+export interface NewsletterSubscription {
+  email: string;
+  displayName?: string;
+  listId: string;
+  listCollection?: string;
+  consent: true;
+  consentText?: string;
+  attributes?: Record<string, unknown>;
+  turnstileToken: string;
+}
+
+export interface NewsletterUnsubscribe {
+  email: string;
+  listId?: string;
+  listCollection?: string;
+  turnstileToken: string;
+}
+
+export interface EventRegistration {
+  email: string;
+  displayName?: string;
+  eventCollection?: string;
+  attendeeCount?: number;
+  organization?: string;
+  details?: Record<string, unknown>;
+  turnstileToken: string;
+}
+
+export interface RelationshipCreate {
+  relationType: string;
+  entityCollection: string;
+  entityId: string;
+  status: string;
+  attributes?: Record<string, unknown>;
+  source?: string;
+  externalId?: string;
+  startsAt?: string | null;
+  endsAt?: string | null;
+}
+
+export interface RelationshipUpdate {
+  status: string;
+  attributes?: Record<string, unknown>;
+  action?: string;
+}
+
+export interface PersonIdentifierCreate {
+  namespace: string;
+  externalId: string;
+  verified?: boolean;
+}
+
+export interface RelationshipAction {
+  personEmailId?: string;
+  purpose: "confirm_relationship" | "cancel_relationship";
+  targetStatus: string;
+  expiresInSeconds?: number;
+}
+
+export interface PaymentRecord {
+  id: string;
+  personId: string | null;
+  relationshipId: string | null;
+  provider: string;
+  providerPaymentId: string;
+  providerCustomerId: string | null;
+  paymentType: string;
+  status: string;
+  amountMinor: number;
+  currency: string;
+  occurredAt: string | null;
+  reconciliationStatus: "matched" | "unmatched" | "ignored";
+  matchMethod: string | null;
+  reference: Record<string, unknown>;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface PaymentListOptions {
+  limit?: number;
+  cursor?: string;
+  personId?: string;
+  relationshipId?: string;
+  status?: string;
+  reconciliationStatus?: PaymentRecord["reconciliationStatus"];
+}
+
+export interface PaymentReconciliation {
+  personId?: string | null;
+  relationshipId?: string | null;
+  ignored?: boolean;
+}
+
+export class RelationshipsClient {
+  constructor(private readonly api: ApiClient) {}
+
+  subscribe(
+    subscription: NewsletterSubscription,
+  ): Promise<{ status: "accepted" }> {
+    return this.api.post(
+      "/v1/newsletter/subscriptions",
+      subscription,
+      { auth: "none" },
+    );
+  }
+
+  unsubscribe(
+    unsubscribe: NewsletterUnsubscribe,
+  ): Promise<{ status: "accepted" }> {
+    return this.api.post(
+      "/v1/newsletter/subscriptions/unsubscribe",
+      unsubscribe,
+      { auth: "none" },
+    );
+  }
+
+  registerForEvent(
+    eventId: string,
+    registration: EventRegistration,
+  ): Promise<{ status: "accepted" }> {
+    return this.api.post(
+      `/v1/events/${encodeURIComponent(eventId)}/registrations`,
+      registration,
+      { auth: "none" },
+    );
+  }
+
+  confirmAction(
+    token: string,
+  ): Promise<{ status: "confirmed"; relationshipId: string | null }> {
+    return this.api.post(
+      "/v1/engagement/actions/confirm",
+      { token },
+      { auth: "none" },
+    );
+  }
+
+  me(): Promise<PersonAggregate> {
+    return this.api.get("/v1/people/me");
+  }
+
+  adminList(options: PersonListOptions = {}): Promise<PersonPage> {
+    return this.api.get(`/v1/admin/people${queryString(options)}`);
+  }
+
+  adminCreate(person: PersonCreate): Promise<PersonSummary> {
+    return this.api.post("/v1/admin/people", person);
+  }
+
+  adminPerson(personId: string): Promise<PersonAggregate> {
+    return this.api.get(
+      `/v1/admin/people/${encodeURIComponent(personId)}`,
+    );
+  }
+
+  adminAddIdentifier(
+    personId: string,
+    identifier: PersonIdentifierCreate,
+  ): Promise<PersonIdentifier> {
+    return this.api.post(
+      `/v1/admin/people/${encodeURIComponent(personId)}/identifiers`,
+      identifier,
+    );
+  }
+
+  adminCreateRelationship(
+    personId: string,
+    relationship: RelationshipCreate,
+  ): Promise<PersonRelationship> {
+    return this.api.post(
+      `/v1/admin/people/${encodeURIComponent(personId)}/relationships`,
+      relationship,
+    );
+  }
+
+  adminUpdateRelationship(
+    relationshipId: string,
+    update: RelationshipUpdate,
+  ): Promise<PersonRelationship> {
+    return this.api.patch(
+      `/v1/admin/relationships/${encodeURIComponent(relationshipId)}`,
+      update,
+    );
+  }
+
+  adminMergePerson(
+    targetPersonId: string,
+    sourcePersonId: string,
+    reason: string,
+  ): Promise<PersonSummary> {
+    return this.api.post(
+      `/v1/admin/people/${encodeURIComponent(targetPersonId)}/merge`,
+      { sourcePersonId, reason },
+    );
+  }
+
+  adminSendRelationshipAction(
+    relationshipId: string,
+    action: RelationshipAction,
+  ): Promise<{ id: string; status: "accepted" }> {
+    return this.api.post(
+      `/v1/admin/relationships/${encodeURIComponent(relationshipId)}/actions`,
+      action,
+    );
+  }
+
+  adminPayments(
+    options: PaymentListOptions = {},
+  ): Promise<{
+    payments: PaymentRecord[];
+    totalCount: number;
+    nextCursor: string | null;
+  }> {
+    return this.api.get(`/v1/admin/payments${queryString(options)}`);
+  }
+
+  adminReconcilePayment(
+    paymentId: string,
+    update: PaymentReconciliation,
+  ): Promise<PaymentRecord> {
+    return this.api.patch(
+      `/v1/admin/payments/${encodeURIComponent(paymentId)}`,
+      update,
+    );
+  }
+}
+
+function queryString(options: object): string {
+  const params = new URLSearchParams();
+  for (const [key, value] of Object.entries(
+    options as Record<string, string | number | boolean | undefined>,
+  )) {
+    if (value !== undefined) params.set(key, String(value));
+  }
+  const query = params.toString();
+  return query ? `?${query}` : "";
+}

@@ -4,7 +4,9 @@
     "identityToken": "OIDC JWT, DPoP-bound, audience-scoped to the Norm membership API",
     "authorizationToken": "OIDC resource access JWT, DPoP-bound, containing a membership snapshot",
     "authorizationAuthority": "membership API",
-    "scimToken": "tenant-owned bearer credential"
+    "scimToken": "tenant-owned bearer credential",
+    "publicActions": "Turnstile plus one-time HMAC-signed action tokens",
+    "stripeWebhook": "Stripe-Signature verification over the exact request body"
   },
   "roles": [
     "member",
@@ -73,6 +75,89 @@
         "invalid_request",
         "forbidden",
         "rate_limited",
+        "service_unavailable"
+      ],
+      "audit": null,
+      "confirmation": false
+    },
+    {
+      "method": "POST",
+      "path": "/v1/newsletter/subscriptions",
+      "auth": "public-turnstile",
+      "roles": [],
+      "request": "NewsletterSubscription",
+      "response": "EngagementAcceptance",
+      "errors": [
+        "invalid_request",
+        "forbidden",
+        "rate_limited",
+        "service_unavailable"
+      ],
+      "audit": null,
+      "confirmation": true
+    },
+    {
+      "method": "POST",
+      "path": "/v1/newsletter/subscriptions/unsubscribe",
+      "auth": "public-turnstile",
+      "roles": [],
+      "request": "NewsletterUnsubscribe",
+      "response": "EngagementAcceptance",
+      "errors": [
+        "invalid_request",
+        "forbidden",
+        "rate_limited",
+        "service_unavailable"
+      ],
+      "audit": null,
+      "confirmation": true
+    },
+    {
+      "method": "POST",
+      "path": "/v1/events/{eventId}/registrations",
+      "auth": "public-turnstile",
+      "roles": [],
+      "parameters": [
+        "eventId"
+      ],
+      "request": "EventRegistration",
+      "response": "EngagementAcceptance",
+      "errors": [
+        "invalid_request",
+        "forbidden",
+        "rate_limited",
+        "service_unavailable"
+      ],
+      "audit": null,
+      "confirmation": true
+    },
+    {
+      "method": "POST",
+      "path": "/v1/engagement/actions/confirm",
+      "auth": "public-signed-action",
+      "roles": [],
+      "request": "EngagementActionConfirmation",
+      "response": "EngagementConfirmation",
+      "errors": [
+        "invalid_request",
+        "invalid_action",
+        "rate_limited",
+        "service_unavailable"
+      ],
+      "audit": null,
+      "confirmation": true
+    },
+    {
+      "method": "GET",
+      "path": "/v1/people/me",
+      "auth": "idp-resource-dpop",
+      "roles": [
+        "authenticated"
+      ],
+      "request": "NoBody",
+      "response": "PersonAggregate",
+      "errors": [
+        "forbidden",
         "service_unavailable"
       ],
       "audit": null,
@@ -765,6 +850,7 @@
         "forbidden",
         "tenant_admin_required",
         "not_found",
+        "entity_has_relationships",
         "precondition_failed"
       ],
       "audit": "entity_archived|entity_purged",
@@ -939,6 +1025,212 @@
       ],
       "audit": "scim_group_updated",
       "confirmation": true
+    },
+    {
+      "method": "GET",
+      "path": "/v1/admin/people",
+      "auth": "idp-resource-dpop",
+      "roles": [
+        "delegate_admin",
+        "tenant_admin"
+      ],
+      "request": "PersonListQuery",
+      "response": "PersonPage",
+      "errors": [
+        "invalid_request",
+        "invalid_cursor"
+      ],
+      "audit": null,
+      "confirmation": false
+    },
+    {
+      "method": "POST",
+      "path": "/v1/admin/people",
+      "auth": "idp-resource-dpop",
+      "roles": [
+        "delegate_admin",
+        "tenant_admin"
+      ],
+      "request": "PersonCreate",
+      "response": "Person",
+      "errors": [
+        "invalid_request"
+      ],
+      "audit": "person_created",
+      "confirmation": true
+    },
+    {
+      "method": "GET",
+      "path": "/v1/admin/people/{personId}",
+      "auth": "idp-resource-dpop",
+      "roles": [
+        "delegate_admin",
+        "tenant_admin"
+      ],
+      "parameters": [
+        "personId"
+      ],
+      "request": "NoBody",
+      "response": "PersonAggregate",
+      "errors": [
+        "person_not_found"
+      ],
+      "audit": null,
+      "confirmation": false
+    },
+    {
+      "method": "POST",
+      "path": "/v1/admin/people/{personId}/identifiers",
+      "auth": "idp-resource-dpop",
+      "roles": [
+        "delegate_admin",
+        "tenant_admin"
+      ],
+      "parameters": [
+        "personId"
+      ],
+      "request": "PersonIdentifierCreate",
+      "response": "PersonIdentifier",
+      "errors": [
+        "invalid_request",
+        "person_not_found",
+        "identifier_conflict"
+      ],
+      "audit": "person_identifier_added",
+      "confirmation": true
+    },
+    {
+      "method": "POST",
+      "path": "/v1/admin/people/{personId}/relationships",
+      "auth": "idp-resource-dpop",
+      "roles": [
+        "delegate_admin",
+        "tenant_admin"
+      ],
+      "parameters": [
+        "personId"
+      ],
+      "request": "PersonRelationshipCreate",
+      "response": "PersonRelationship",
+      "errors": [
+        "invalid_request",
+        "entity_not_found",
+        "person_not_found"
+      ],
+      "audit": "person_relationship_created",
+      "confirmation": true
+    },
+    {
+      "method": "PATCH",
+      "path": "/v1/admin/relationships/{relationshipId}",
+      "auth": "idp-resource-dpop",
+      "roles": [
+        "delegate_admin",
+        "tenant_admin"
+      ],
+      "parameters": [
+        "relationshipId"
+      ],
+      "request": "PersonRelationshipUpdate",
+      "response": "PersonRelationship",
+      "errors": [
+        "invalid_request",
+        "relationship_not_found"
+      ],
+      "audit": "person_relationship_updated",
+      "confirmation": true
+    },
+    {
+      "method": "POST",
+      "path": "/v1/admin/people/{personId}/merge",
+      "auth": "idp-resource-dpop",
+      "roles": [
+        "tenant_admin"
+      ],
+      "parameters": [
+        "personId"
+      ],
+      "request": "PersonMerge",
+      "response": "Person",
+      "errors": [
+        "invalid_request",
+        "person_merge_conflict"
+      ],
+      "audit": "person_merged",
+      "confirmation": true
+    },
+    {
+      "method": "POST",
+      "path": "/v1/admin/relationships/{relationshipId}/actions",
+      "auth": "idp-resource-dpop",
+      "roles": [
+        "delegate_admin",
+        "tenant_admin"
+      ],
+      "parameters": [
+        "relationshipId"
+      ],
+      "request": "PersonRelationshipAction",
+      "response": "EngagementAcceptance",
+      "errors": [
+        "invalid_request",
+        "email_not_found",
+        "relationship_not_found"
+      ],
+      "audit": null,
+      "confirmation": true
+    },
+    {
+      "method": "GET",
+      "path": "/v1/admin/payments",
+      "auth": "idp-resource-dpop",
+      "roles": [
+        "delegate_admin",
+        "tenant_admin"
+      ],
+      "request": "PaymentListQuery",
+      "response": "PaymentPage",
+      "errors": [
+        "invalid_request",
+        "invalid_cursor"
+      ],
+      "audit": null,
+      "confirmation": false
+    },
+    {
+      "method": "PATCH",
+      "path": "/v1/admin/payments/{paymentId}",
+      "auth": "idp-resource-dpop",
+      "roles": [
+        "tenant_admin"
+      ],
+      "parameters": [
+        "paymentId"
+      ],
+      "request": "PaymentReconciliation",
+      "response": "Payment",
+      "errors": [
+        "invalid_request",
+        "not_found"
+      ],
+      "audit": "payment_reconciled",
+      "confirmation": true
+    },
+    {
+      "method": "POST",
+      "path": "/webhooks/stripe",
+      "auth": "stripe-signature",
+      "roles": [],
+      "request": "StripeEvent",
+      "response": "EngagementAcceptance",
+      "errors": [
+        "invalid_request",
+        "invalid_signature",
+        "rate_limited",
+        "service_unavailable"
+      ],
+      "audit": null,
+      "confirmation": false
     }
   ],
   "schemas": {
@@ -974,7 +1266,8 @@
       "subject": "string",
       "membership": "AccountExportMembership|null",
       "application": "AccountExportApplication|null",
-      "profile": "AccountProfile"
+      "profile": "AccountProfile",
+      "person": "AccountExportPerson"
     },
     "AccountExportMembership": {
       "status": "pending|active|expired|disabled",
@@ -992,6 +1285,227 @@
     "AccountState": {
       "membership": "Membership",
       "profile": "AccountProfile"
+    },
+    "NewsletterSubscription": {
+      "email": "email",
+      "displayName": "string?",
+      "listId": "string",
+      "listCollection": "slug?",
+      "consent": "true",
+      "consentText": "string?",
+      "attributes": "object?",
+      "turnstileToken": "string"
+    },
+    "NewsletterUnsubscribe": {
+      "email": "email",
+      "listId": "string?",
+      "listCollection": "slug?",
+      "turnstileToken": "string"
+    },
+    "EventRegistration": {
+      "email": "email",
+      "displayName": "string?",
+      "eventCollection": "slug?",
+      "attendeeCount": "number?",
+      "organization": "string?",
+      "details": "object?",
+      "turnstileToken": "string"
+    },
+    "EngagementAcceptance": {
+      "status": "accepted"
+    },
+    "EngagementActionConfirmation": {
+      "token": "string"
+    },
+    "EngagementConfirmation": {
+      "status": "confirmed",
+      "relationshipId": "string|null"
+    },
+    "Person": {
+      "id": "string",
+      "displayName": "string|null",
+      "status": "active|merged|suppressed|erased",
+      "attributes": "object",
+      "source": "string|null",
+      "createdAt": "ISO-8601 UTC",
+      "updatedAt": "ISO-8601 UTC"
+    },
+    "PersonEmail": {
+      "id": "string",
+      "email": "email",
+      "status": "unverified|verified|suppressed|merged",
+      "verifiedAt": "ISO-8601 UTC|null"
+    },
+    "PersonIdentifier": {
+      "id": "string",
+      "namespace": "slug",
+      "externalId": "string",
+      "status": "active|superseded",
+      "verifiedAt": "ISO-8601 UTC|null"
+    },
+    "EntityReference": {
+      "collection": "slug",
+      "id": "string"
+    },
+    "PersonRelationship": {
+      "id": "string",
+      "personId": "string",
+      "relationType": "slug",
+      "entity": "EntityReference",
+      "status": "slug",
+      "attributes": "object",
+      "source": "string",
+      "externalId": "string|null",
+      "startsAt": "ISO-8601 UTC|null",
+      "endsAt": "ISO-8601 UTC|null",
+      "supersededById": "string|null",
+      "version": "number",
+      "createdAt": "ISO-8601 UTC",
+      "updatedAt": "ISO-8601 UTC"
+    },
+    "PersonMembership": {
+      "id": "string",
+      "subject": "string",
+      "email": "email|null",
+      "displayName": "string|null",
+      "status": "pending|active|expired|disabled",
+      "roles": "string[]",
+      "version": "number",
+      "createdAt": "ISO-8601 UTC",
+      "updatedAt": "ISO-8601 UTC"
+    },
+    "PersonPayment": {
+      "id": "string",
+      "provider": "string",
+      "relationshipId": "string|null",
+      "paymentType": "string",
+      "status": "string",
+      "amountMinor": "number",
+      "currency": "string",
+      "occurredAt": "ISO-8601 UTC|null",
+      "reconciliationStatus": "matched|unmatched|ignored"
+    },
+    "PersonAggregate": {
+      "id": "string",
+      "displayName": "string|null",
+      "status": "active|merged|suppressed|erased",
+      "attributes": "object",
+      "source": "string|null",
+      "emails": "PersonEmail[]",
+      "identifiers": "PersonIdentifier[]?",
+      "relationships": "PersonRelationship[]",
+      "memberships": "PersonMembership[]",
+      "payments": "PersonPayment[]",
+      "createdAt": "ISO-8601 UTC",
+      "updatedAt": "ISO-8601 UTC"
+    },
+    "AccountExportPerson": {
+      "id": "string",
+      "displayName": "string|null",
+      "status": "active|merged|suppressed|erased",
+      "attributes": "object",
+      "source": "string|null",
+      "emails": "PersonEmail[]",
+      "identifiers": "PersonIdentifier[]",
+      "relationships": "PersonRelationship[]",
+      "payments": "PersonPayment[]",
+      "createdAt": "ISO-8601 UTC",
+      "updatedAt": "ISO-8601 UTC"
+    },
+    "PersonPage": {
+      "people": "Person[]",
+      "totalCount": "number",
+      "nextCursor": "string|null"
+    },
+    "PersonListQuery": {
+      "limit": "number?",
+      "cursor": "string?",
+      "q": "string?",
+      "email": "email?",
+      "identifier": "string?",
+      "namespace": "slug?",
+      "relationType": "slug?",
+      "entityCollection": "slug?",
+      "entityId": "string?"
+    },
+    "PersonCreate": {
+      "displayName": "string?",
+      "email": "email?",
+      "attributes": "object?",
+      "source": "string?"
+    },
+    "PersonIdentifierCreate": {
+      "namespace": "slug",
+      "externalId": "string",
+      "verified": "boolean?"
+    },
+    "PersonRelationshipCreate": {
+      "relationType": "slug",
+      "entityCollection": "slug",
+      "entityId": "string",
+      "status": "slug",
+      "attributes": "object?",
+      "source": "string?",
+      "externalId": "string?",
+      "startsAt": "ISO-8601 UTC|null?",
+      "endsAt": "ISO-8601 UTC|null?"
+    },
+    "PersonRelationshipUpdate": {
+      "status": "slug",
+      "attributes": "object?",
+      "action": "string?"
+    },
+    "PersonMerge": {
+      "sourcePersonId": "string",
+      "reason": "string"
+    },
+    "PersonRelationshipAction": {
+      "personEmailId": "string?",
+      "purpose": "confirm_relationship|cancel_relationship",
+      "targetStatus": "slug",
+      "expiresInSeconds": "number?"
+    },
+    "Payment": {
+      "id": "string",
+      "personId": "string|null",
+      "relationshipId": "string|null",
+      "provider": "string",
+      "providerPaymentId": "string",
+      "providerCustomerId": "string|null",
+      "paymentType": "string",
+      "status": "string",
+      "amountMinor": "number",
+      "currency": "string",
+      "occurredAt": "ISO-8601 UTC|null",
+      "reconciliationStatus": "matched|unmatched|ignored",
+      "matchMethod": "string|null",
+      "reference": "object",
+      "createdAt": "ISO-8601 UTC",
+      "updatedAt": "ISO-8601 UTC"
+    },
+    "PaymentPage": {
+      "payments": "Payment[]",
+      "totalCount": "number",
+      "nextCursor": "string|null"
+    },
+    "PaymentListQuery": {
+      "limit": "number?",
+      "cursor": "string?",
+      "personId": "string?",
+      "relationshipId": "string?",
+      "status": "string?",
+      "reconciliationStatus": "matched|unmatched|ignored?"
+    },
+    "PaymentReconciliation": {
+      "personId": "string|null?",
+      "relationshipId": "string|null?",
+      "ignored": "boolean?"
+    },
+    "StripeEvent": {
+      "id": "string",
+      "type": "string",
+      "created": "number",
+      "data": "object"
     },
     "AccountUpdate": {
       "preferredName": "string|null?",

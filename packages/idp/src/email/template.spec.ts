@@ -3,6 +3,7 @@ import {
   renderContactEmail,
   renderMagicLinkEmail,
   renderMembershipApplicationPendingEmail,
+  renderPersonActionEmail,
 } from "./template.js";
 
 describe("magic-link email templates", () => {
@@ -158,5 +159,26 @@ describe("magic-link email templates", () => {
     expect(message.html).toContain("Administrative notification from Example Organization");
     expect(message.html).toContain("2026-12-10 12:30:00Z");
     expect(message.text).toContain("applicant@example.com");
+  });
+
+  it("renders person-action confirmation links as transactional email", () => {
+    const message = renderPersonActionEmail(
+      {
+        clientId: "example-client",
+        displayName: "Example Organization",
+        emailFromName: "Example Organization",
+      },
+      {
+        purpose: "confirm_relationship",
+        relationType: "event_attendee",
+        url: "https://app.example.com/engagement/confirm#token=secret",
+      },
+    );
+    expect(message.subject).toContain("Confirm your event registration");
+    expect(message.html).toContain(
+      "https://app.example.com/engagement/confirm#token=secret",
+    );
+    expect(message.html).toContain("transactional event registration notice");
+    expect(message.text).toContain("If you did not request this");
   });
 });

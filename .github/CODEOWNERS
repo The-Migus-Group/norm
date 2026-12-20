@@ -14,7 +14,5 @@
 /packages/member-api/src/ @amigus
 /packages/member-api/migrations/ @amigus
 
-# Deployment and tenant configuration
+# Deployment configuration
 /scripts/ @amigus
-/docs/specs/security-launch-*.md @amigus
-/docs/specs/security-launch-program.md @amigus

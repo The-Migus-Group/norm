@@ -10,15 +10,14 @@ import {
   readAdminRoles,
   requireDelegateAdmin,
   requireTenantAdmin,
+  type AppBindings,
 } from "./worker.js";
 
 interface MockDatabase {
   prepare: D1Database["prepare"];
 }
 
-function env(database: MockDatabase): Env & {
-  MEMBER_API_RATE_LIMIT?: RateLimit;
-} {
+function env(database: MockDatabase): AppBindings {
   return {
     APP_DB: database as D1Database,
     BUILD_VERSION: "development",
@@ -29,6 +28,7 @@ function env(database: MockDatabase): Env & {
     TENANT_NAME: "Norm Local",
     ENTITY_COLLECTIONS_JSON: "{}",
     MEMBER_API_ORIGIN: "http://localhost:8787",
+    PUBLIC_APP_ORIGIN: "http://localhost:5173",
     SESSION_ACCESS_SECONDS: "900",
     SESSION_REFRESH_SECONDS: "2592000",
     SESSION_IDLE_SECONDS: "43200",
@@ -49,6 +49,11 @@ function env(database: MockDatabase): Env & {
         return { success: true };
       },
     } as RateLimit,
+    AUDIENCE_RATE_LIMIT: {
+      async limit() {
+        return { success: true };
+      },
+    } as RateLimit,
   };
 }
 
@@ -57,6 +62,22 @@ function identity(): VerifiedIdentity {
     sub: "subject-1",
     email: "member@example.com",
     name: "Member One",
+  };
+}
+
+function resolvedPerson() {
+  return {
+    id: "person-1",
+    issuer: "http://localhost:8791",
+    tenantId: "local",
+    displayName: "Member One",
+    status: "active" as const,
+    mergedIntoId: null,
+    attributesJson: "{}",
+    source: "idp",
+    createdAt: "2026-01-01T00:00:00.000Z",
+    updatedAt: "2026-01-01T00:00:00.000Z",
+    erasedAt: null,
   };
 }
 
@@ -537,7 +558,10 @@ describe("member API", () => {
         { meta: { changes: 1 } },
       ]),
     } as unknown as MockDatabase;
-    const app = createApp({ verifier: async () => identity() });
+    const app = createApp({
+      verifier: async () => identity(),
+      resolvePersonForIdentity: async () => resolvedPerson(),
+    });
 
     const response = await app.request(
       "http://localhost:8787/v1/membership/applications",
@@ -884,7 +908,10 @@ describe("administrative identity boundaries", () => {
       active: true,
     }));
     vi.stubGlobal("fetch", fetchMock);
-    const app = createApp({ verifier: async () => identity() });
+    const app = createApp({
+      verifier: async () => identity(),
+      resolvePersonForIdentity: async () => resolvedPerson(),
+    });
     const request = (body: unknown) => app.request(
       "http://localhost:8787/v1/admin/identities",
       {

@@ -511,6 +511,15 @@ async function collectWorkerEntries({
         resolve(repoRoot, "examples/cloudflare/.env.example"),
       ),
     },
+    {
+      path: "config/deployment.example.json",
+      content: await readRequired(
+        resolve(
+          repoRoot,
+          "examples/cloudflare/deployment.example.json",
+        ),
+      ),
+    },
   ];
   return { entries, packageJson };
 }

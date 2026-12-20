@@ -1,0 +1,33 @@
+{
+  "schemaVersion": 1,
+  "environment": "production",
+  "accountId": "replace-with-cloudflare-account-id",
+  "rateLimitNamespaceBase": 100000,
+  "tenant": {
+    "id": "replace-with-deployment-id",
+    "name": "replace-with-display-name"
+  },
+  "application": {
+    "origin": "https://app.example.invalid",
+    "additionalOrigins": [],
+    "oidcClientId": "replace-with-oidc-client-id",
+    "redirectUris": [
+      "https://app.example.invalid/auth/callback"
+    ]
+  },
+  "idp": {
+    "workerName": "replace-with-idp-worker-name",
+    "databaseName": "replace-with-idp-database-name",
+    "databaseId": "replace-with-idp-database-id",
+    "issuer": "https://idp.example.invalid",
+    "mailFrom": "no-reply@example.invalid",
+    "emailQueue": "replace-with-email-queue-name",
+    "deadLetterQueue": "replace-with-email-dead-letter-queue-name"
+  },
+  "memberApi": {
+    "workerName": "replace-with-member-api-worker-name",
+    "databaseName": "replace-with-member-database-name",
+    "databaseId": "replace-with-member-database-id",
+    "origin": "https://api.example.invalid"
+  }
+}

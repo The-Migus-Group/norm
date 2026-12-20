@@ -1046,6 +1046,19 @@ const internalEmailSchema = z.discriminatedUnion("kind", [
       ),
     }).strict(),
   }).strict(),
+  internalEmailBaseSchema.extend({
+    kind: z.literal("person_action"),
+    payload: z.object({
+      recipients: z.array(z.email().max(254)).min(1).max(1).refine(
+        (recipients) => recipients[0] === recipients[0]?.trim().toLowerCase(),
+      ),
+      purpose: z.string().trim().min(1).max(100),
+      relationType: z.string().trim().min(1).max(64).nullable(),
+      entityCollection: z.string().trim().min(1).max(64).nullable(),
+      entityId: z.string().trim().min(1).max(240).nullable(),
+      url: z.url().max(4096),
+    }).strict(),
+  }).strict(),
 ]);
 
 app.use("/internal/v1/*", async (c, next) => {

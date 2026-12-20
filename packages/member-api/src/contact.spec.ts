@@ -300,6 +300,15 @@ describe("contact form API", () => {
       organization: "Example",
       message: "Event request",
     });
+    expect(await database.prepare(
+      "SELECT displayName, status FROM person",
+    ).first()).toEqual({ displayName: "Person", status: "active" });
+    expect(await database.prepare(
+      "SELECT email, status FROM person_email",
+    ).first()).toEqual({
+      email: "person@example.com",
+      status: "unverified",
+    });
   });
 
   it("keeps an accepted contact durable when email dispatch is unavailable", async () => {

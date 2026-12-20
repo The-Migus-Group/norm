@@ -1,4 +1,8 @@
 import type { ApiClient } from "./api-client.js";
+import type {
+  PersonAggregate,
+  PersonPayment,
+} from "./relationships.js";
 
 export interface MembershipProfile {
   id: string;
@@ -99,6 +103,9 @@ export interface AccountExportData {
     payload: Record<string, unknown>;
   } | null;
   profile: AccountProfile;
+  person: Omit<PersonAggregate, "memberships" | "payments"> & {
+    payments: Array<Omit<PersonPayment, "reconciliationStatus">>;
+  };
 }
 
 export interface AdminListOptions {

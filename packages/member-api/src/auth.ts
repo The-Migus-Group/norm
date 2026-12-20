@@ -9,6 +9,7 @@ import { parseMembershipRoles } from "./role-utils.js";
 export interface VerifiedIdentity {
   sub: string;
   email?: string;
+  emailVerified?: boolean;
   name?: string;
   sid?: string;
   client_id?: string;
@@ -266,6 +267,8 @@ function verifiedIdentity(payload: JWTPayload): VerifiedIdentity {
     typeof payload.sub !== "string" ||
     payload.sub.length === 0 ||
     typeof payload.membership_status !== "string" ||
+    (payload.email !== undefined &&
+      payload.email_verified !== true) ||
     (payload.membership_id !== null &&
       typeof payload.membership_id !== "string") ||
     !Number.isSafeInteger(payload.membership_version) ||
@@ -280,7 +283,9 @@ function verifiedIdentity(payload: JWTPayload): VerifiedIdentity {
     : undefined;
   return {
     sub: payload.sub,
-    ...(typeof payload.email === "string" ? { email: payload.email } : {}),
+    ...(typeof payload.email === "string"
+      ? { email: payload.email, emailVerified: true }
+      : {}),
     ...(typeof payload.name === "string" ? { name: payload.name } : {}),
     ...(typeof payload.sid === "string" ? { sid: payload.sid } : {}),
     ...(typeof payload.client_id === "string" ? { client_id: payload.client_id } : {}),
