@@ -3,7 +3,6 @@ import { isMainModule } from "./is-main-module.mjs";
 
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
-import { fileURLToPath } from "node:url";
 
 export const PACKAGE_MANIFESTS = [
   "package.json",

@@ -29,12 +29,13 @@
     "test:actions-security": "node --test scripts/validate-actions-security.spec.mjs",
     "test:security-audit": "node --test scripts/security-audit.spec.mjs",
     "test:release-artifacts": "node --test scripts/release-artifacts.spec.mjs",
-    "test:release-context": "node --test scripts/is-main-module.spec.mjs scripts/validate-d1-migrations.spec.mjs scripts/release-artifacts.spec.mjs scripts/release-version.spec.mjs scripts/run-oidc-roundtrip.spec.mjs scripts/self-host-config.spec.mjs scripts/seed-self-host-operator.spec.mjs scripts/verify-github-app-key.spec.mjs scripts/verify-idp-deployment.spec.mjs",
+    "test:release-context": "node --test scripts/is-main-module.spec.mjs scripts/validate-d1-migrations.spec.mjs scripts/release-artifacts.spec.mjs scripts/release-version.spec.mjs scripts/run-oidc-roundtrip.spec.mjs scripts/self-host-config.spec.mjs scripts/seed-self-host-operator.spec.mjs scripts/verify-github-app-key.spec.mjs scripts/verify-idp-deployment.spec.mjs scripts/verify-member-api-deployment.spec.mjs",
+    "validate:d1-migrations": "node scripts/validate-d1-migrations.mjs",
     "validate:security-exceptions": "node scripts/security-exceptions.mjs",
     "validate:actions-security": "node scripts/validate-actions-security.mjs",
     "audit:security": "node scripts/security-audit.mjs",
     "typecheck": "pnpm --filter @the-migus-group/norm-idp typecheck && pnpm --filter @the-migus-group/norm-sdk typecheck && pnpm --filter @the-migus-group/norm-api typecheck",
-    "verify": "pnpm lint && pnpm lint:md && pnpm release:check && pnpm validate:actions-security && pnpm validate:security-exceptions && pnpm knip && pnpm typecheck && pnpm test:security-exceptions && pnpm test:actions-security && pnpm test:security-audit && pnpm test:release-context && pnpm test:coverage && pnpm test:integration && pnpm build"
+    "verify": "pnpm lint && pnpm lint:md && pnpm release:check && pnpm validate:actions-security && pnpm validate:security-exceptions && pnpm validate:d1-migrations && pnpm knip && pnpm typecheck && pnpm test:security-exceptions && pnpm test:actions-security && pnpm test:security-audit && pnpm test:release-context && pnpm test:coverage && pnpm test:integration && pnpm build"
   },
   "devDependencies": {
     "@vitest/coverage-v8": "catalog:",

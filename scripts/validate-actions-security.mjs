@@ -1,7 +1,6 @@
 import { readdir, readFile } from "node:fs/promises";
 import { isMainModule } from "./is-main-module.mjs";
 import { resolve } from "node:path";
-import { fileURLToPath } from "node:url";
 
 const SHA_PATTERN = /^[0-9a-f]{40}$/iu;
 const GITHUB_APP_TOKEN_ACTION = "actions/create-github-app-token";

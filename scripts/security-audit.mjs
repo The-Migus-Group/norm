@@ -1,7 +1,6 @@
 import { readFile, rm } from "node:fs/promises";
 import { isMainModule } from "./is-main-module.mjs";
 import { resolve } from "node:path";
-import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
 import { validateSecurityExceptions } from "./security-exceptions.mjs";
 

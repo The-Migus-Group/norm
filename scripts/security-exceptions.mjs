@@ -1,7 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { isMainModule } from "./is-main-module.mjs";
 import { resolve } from "node:path";
-import { fileURLToPath } from "node:url";
 
 const REQUIRED_FIELDS = [
   "id",
