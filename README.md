@@ -16,7 +16,7 @@ pnpm install
 pnpm verify
 ```
 
-The deployable runtime is split into the [`IdP`](packages/idp) and
+The deployable runtime contains the [`IdP`](packages/idp) and
 [`membership API`](packages/member-api). The [`application SDK`](packages/app-sdk)
 is the browser/application integration package. Start with the IdP
 [README](packages/idp/README.md), then review the
@@ -25,7 +25,7 @@ configuring a staging or production deployment.
 
 ## Deploy your own
 
-The public project contains a complete single-deployment Cloudflare path:
+Norm contains a complete single-deployment Cloudflare path:
 
 ```bash
 pnpm install --frozen-lockfile
@@ -39,8 +39,7 @@ pnpm selfhost:render \
 The renderer creates both Wrangler files from one deployment input. The
 [self-hosting guide](docs/self-hosting-cloudflare.md) then covers D1 and Queue
 creation, secret upload, migrations, public OIDC client creation, first
-operator bootstrap, deploy, and live verification. No `norm-cloud` package or
-tenant manifest is required.
+operator bootstrap, deploy, and live verification.
 
 Verified release archives include the IdP, membership API, and installable SDK.
 The release workflow publishes a versioned manifest, checksums, and CycloneDX
@@ -54,20 +53,16 @@ The complete identity, application API, browser SDK, trust-boundary, session,
 and deployment design is documented in the
 [Norm application platform architecture](docs/application-platform-architecture.md).
 
-The phased plan for publishing the Norm runtime while moving managed-service
-operations into a private `norm-cloud` repository is documented in the
-[Norm Open-Source Split Program](docs/specs/open-source-split-program.md).
+## License and support
 
-## License and support boundary
-
-Norm is licensed under the [Apache License 2.0](LICENSE). The public project
+Norm is licensed under the [Apache License 2.0](LICENSE). The repository
 covers the runtime, migration archives, verification tooling, and SDK.
 
-Opening an issue or contribution does not create a managed-service SLA.
-Managed tenant provisioning, deployment orchestration, and operator controls
-remain private product operations. See [CONTRIBUTING.md](CONTRIBUTING.md) for
-the contribution boundary and [SECURITY.md](SECURITY.md) for private
-vulnerability reporting.
+Opening an issue or contribution does not create an SLA. Provisioning,
+deployment, and operation of a Norm installation are the responsibility of
+the organization running it. See [CONTRIBUTING.md](CONTRIBUTING.md) for
+contribution guidance and [SECURITY.md](SECURITY.md) for vulnerability
+reporting.
 
 Release maintainers should follow the
 [release credential rotation runbook](docs/release-credentials.md).

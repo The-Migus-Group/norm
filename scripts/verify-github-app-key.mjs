@@ -70,7 +70,7 @@ export async function verifyGitHubAppKey({
     typeof installation !== "object" ||
     !Number.isSafeInteger(installation.id)
   ) {
-    throw new Error("GitHub App is not installed for the source repository");
+    throw new Error("GitHub App is not installed for this repository");
   }
   if (
     installation.app_id !== undefined &&

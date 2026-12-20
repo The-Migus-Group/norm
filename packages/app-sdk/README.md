@@ -49,7 +49,7 @@ pnpm add ./norm-sdk-X.Y.Z.tar.gz
 ```
 
 Replace `X.Y.Z` with the version in the verified release manifest. The package
-has no runtime dependency on Norm deployment tooling or a tenant repository.
+has no runtime dependency on Norm deployment tooling.
 
 From source:
 

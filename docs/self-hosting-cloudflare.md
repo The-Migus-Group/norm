@@ -1,16 +1,13 @@
 # Self-host Norm on Cloudflare
 
-Norm is a complete public Cloudflare runtime, not a client of `norm-cloud`.
-A clean checkout can build the IdP, membership API, browser assets, and SDK
-without a tenant manifest, private package, or managed-service credential.
+Norm is a standalone Cloudflare runtime. A source checkout can build the IdP,
+membership API, browser assets, and SDK without additional packages or credentials.
 
-This guide is the supported single-deployment path. `norm-cloud` remains a
-private multi-tenant control plane for managed operators, approvals, release
-policy, and customer policy. It is not a prerequisite for self-hosting.
+This guide is the supported single-deployment path.
 
 ## Canonical deployment
 
-The simple public deployment uses:
+The single-deployment path uses:
 
 - one IdP Worker and one membership API Worker;
 - one D1 database per Worker;
@@ -29,8 +26,7 @@ OIDC/DPoP contract.
 
 The first deployment intentionally uses public HTTPS fetches between the two
 Workers. Do not add circular service bindings until both Workers already exist;
-service bindings are an optional managed optimization, not a bootstrap
-requirement.
+service bindings are an optional optimization, not a bootstrap requirement.
 
 The command examples use a POSIX shell. On PowerShell, replace `\` line
 continuations with a backtick and assign the environment values with
@@ -62,7 +58,7 @@ pnpm exec wrangler whoami
 Record the selected Cloudflare account ID. Do not put account IDs, D1 IDs,
 domains, callbacks, or secret values into tracked Norm source.
 
-## 1. Build from a clean checkout
+## 1. Build from a source checkout
 
 ```bash
 git clone https://github.com/The-Migus-Group/norm.git
@@ -71,7 +67,7 @@ pnpm install --frozen-lockfile
 pnpm build
 ```
 
-`pnpm verify` runs the complete public quality gate. It is recommended before
+`pnpm verify` runs the complete quality gate. It is recommended before
 production deployment but is not a substitute for the deployment checks below.
 
 ## 2. Create Cloudflare resources
@@ -163,9 +159,9 @@ pnpm release:verify \
 
 Do not guess paths from the source layout.
 The release archives contain runtime, migrations, templates, and deployment
-input. The root build/render/bootstrap scripts remain in the source repository;
-run them from a checkout at the matching tag when using release-only Worker
-artifacts.
+input. The root build/render/bootstrap scripts are available in a source
+checkout; run them from that checkout at the matching tag when using
+release-only Worker artifacts.
 
 ## 4. Prepare secrets
 
@@ -233,7 +229,7 @@ Migrations are forward-only and baseline-controlled by
 
 ## 6. Seed the public OIDC client and first operator
 
-The remote seed tools are public, single-deployment commands. Set non-secret
+The remote seed tools are single-deployment commands. Set non-secret
 D1 identifiers and the Cloudflare API token in the process environment:
 
 ```bash
@@ -387,8 +383,6 @@ curl --fail https://idp.example.com/.well-known/openid-configuration
 curl --fail https://api.example.com/healthz
 ```
 
-No public Norm verification command contacts private `norm-cloud`.
-
 ## 10. Upgrade and recover
 
 For a source checkout:
@@ -433,7 +427,7 @@ Database recovery is a separate operator decision from Worker rollback.
 ## Support boundary
 
 This repository documents and verifies the product and the generic
-single-deployment path. It does not provision multiple customers, create tenant
-manifests, configure customer WAF policy, manage GitHub environments, or create
-a managed-service SLA. Those remain deployment-specific responsibilities or
-private `norm-cloud` behavior.
+single-deployment path. Multi-deployment orchestration, organization-specific
+WAF policy, GitHub environment management, and operational SLAs are outside its
+scope. Those remain the responsibility of the organization running the
+deployment.

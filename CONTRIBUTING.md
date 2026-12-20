@@ -15,15 +15,14 @@ pnpm verify
 Keep pull requests focused. Add tests for changed authorization, audience,
 redirect, origin, cookie, body-size, rate-limit, and disabled-user behavior.
 
-## Public/private boundary
+## Contribution scope
 
-Do not submit tenant manifests, customer data, account IDs, issuer domains,
-credentials, release evidence, or managed-service operator policy. Tenant
-provisioning and deployment orchestration belong in the private `norm-cloud`
-control plane.
+Do not submit deployment-specific data, account IDs, issuer domains,
+credentials, or secrets. Keep changes to generic, documented runtime
+functionality.
 
-Recast useful managed-service behavior as generic, documented runtime
-functionality before proposing it to this public project.
+Provisioning, deployment, and operation of a Norm installation are the
+responsibility of the organization running it.
 
 ## Security
 

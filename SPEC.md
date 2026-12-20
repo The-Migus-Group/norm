@@ -1,16 +1,5 @@
 # Norm Repository Specification
 
-## Open-Source Split
-
-The staged plan for separating the public Norm runtime from the private
-managed-service control plane is defined in the
-[Norm Open-Source Split Program](docs/specs/open-source-split-program.md).
-
-That program is the sequencing and ownership specification for this
-repository split. The tenant runtime, protocol, and package specifications
-below remain the product behavior contracts until their migration-specific
-updates are approved.
-
 ## Package Ownership
 
 - **Norm IdP**: [`packages/idp/SPEC.md`](packages/idp/SPEC.md) — standalone

@@ -5,10 +5,9 @@ description: Review Norm changes for security and hardening defects
 
 # Security review
 
-Use this skill for authentication, authorization, OAuth/OIDC, cookies, passkeys,
-secrets, D1, WAF, rate limiting, deployment, logging, and tenant-manifest changes.
-The runtime also accepts public deployment configuration; do not assume a
-managed tenant manifest exists.
+Use this skill for authentication, authorization, OAuth/OIDC, cookies,
+passkeys, secrets, D1, WAF, rate limiting, deployment, logging, and
+deployment-configuration changes.
 
 ## Review
 
@@ -19,7 +18,7 @@ managed tenant manifest exists.
 5. Check body limits, content types, CORS/CSRF, cookies, cache headers, and browser security headers.
 6. Check secret handling and structured log redaction.
 7. Check Cloudflare bindings and deployment configuration against the selected
-   public self-host input or managed manifest.
+   self-host input.
 
 ## Evidence
 

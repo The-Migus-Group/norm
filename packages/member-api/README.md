@@ -97,9 +97,8 @@ IdP email database. Collection definitions are deployment-owned JSON supplied
 through `ENTITY_COLLECTIONS_JSON`; the public self-host renderer defaults that
 value to `{}` and a consumer can replace it with its supported collections.
 `TENANT_ID` is the deployment identifier. Tracked source contains no customer
-account IDs, issuer domains, or collection data. Managed deployments may derive
-these values from private `norm-cloud` input, but the runtime does not require
-that input.
+account IDs, issuer domains, or collection data; supply deployment-specific
+values through configuration.
 
 Membership remains the authorization authority, not the CRM record. A canonical
 person can exist without a login, merge after an email is verified, retain
@@ -108,7 +107,7 @@ integrations. See
 [People and relationships](../../docs/people-and-relationships.md) for the
 lifecycle, merge, entity, and Stripe mapping model.
 
-The preproduction membership schema is maintained as one clean initial
+The preproduction membership schema is maintained as one initial
 migration. Recreate an existing preproduction member database before applying
 that baseline; future production schema changes must be appended as new
 additive migrations. Each migration must be purely additive: a migration that
