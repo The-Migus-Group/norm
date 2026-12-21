@@ -1418,6 +1418,28 @@ describe("IdP protocol roundtrip", () => {
     expect(header.kid).not.toBe(first!.id);
   });
 
+  it("keeps OAuth administration privileges disabled and localhost redirects narrow", async () => {
+    const auth = createAuth(test.env, resolveConfig(test.env));
+    const provider = auth.options.plugins?.find((plugin) =>
+      plugin.id === "oauth-provider"
+    );
+    if (!provider) throw new Error("OAuth provider plugin is missing");
+    const options = provider.options as {
+      allowInsecureRedirectUri(url: URL): boolean;
+      clientPrivileges(): Promise<boolean>;
+      resourcePrivileges(): Promise<boolean>;
+    };
+
+    await expect(options.clientPrivileges()).resolves.toBe(false);
+    await expect(options.resourcePrivileges()).resolves.toBe(false);
+    expect(options.allowInsecureRedirectUri(
+      new URL("http://localhost/oauth/callback"),
+    )).toBe(true);
+    expect(options.allowInsecureRedirectUri(
+      new URL("http://localhost.example/oauth/callback"),
+    )).toBe(false);
+  });
+
   it("returns 503 when a required rate-limit binding fails", async () => {
     const oauthQuery = await obtainSignedOauthQuery("rate-limit-failure");
     const env = {
