@@ -22,6 +22,7 @@ catalog:
   vite: 8.4.4
   vitest: 5.1.2
   wrangler: 4.173.1
+  yaml: 2.9.1
   zod: 4.6.7
 
 catalogMode: prefer
@@ -35,6 +36,7 @@ overrides:
   katex: 0.18.2
   miniflare@4.20260730.0>sharp: 0.35.5
   miniflare@4.20260730.0>undici: 7.30.2
+  minimatch: 11.0.13
   ws: 8.23.1
 patchedDependencies:
   miniflare@4.20260730.0: patches/miniflare@4.20260730.0.patch
@@ -45,7 +47,6 @@ pnpm:
     glob: 14.0.2
     js-yaml: 5.4.1
     markdown-it: 14.3.3
-    minimatch: 11.0.1
     smol-toml: 1.9.0
 
 shamefullyHoist: true

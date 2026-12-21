@@ -102,6 +102,8 @@ jobs:
           test "$(gh release view "$RELEASE_TAG" --json tagName --jq .tagName)" = "$RELEASE_TAG"
       - name: Install
         run: pnpm install --frozen-lockfile
+      - name: Install Playwright Chromium
+        run: pnpm --filter @the-migus-group/norm-idp exec playwright install --with-deps chromium
       - name: Verify
         run: pnpm verify
       - name: Package release assets

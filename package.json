@@ -19,29 +19,35 @@
     "verify:idp:deployment": "node scripts/verify-idp-deployment.mjs",
     "verify:member-api:deployment": "node scripts/verify-member-api-deployment.mjs",
     "lint": "pnpm --filter @the-migus-group/norm-idp lint && pnpm --filter @the-migus-group/norm-sdk lint && pnpm --filter @the-migus-group/norm-api lint",
-    "lint:md": "markdownlint-cli2 \"README.md\" \"CONTRIBUTING.md\" \"CODE_OF_CONDUCT.md\" \"SPEC.md\" \"docs/**/*.md\" \"packages/idp/*.md\" \"packages/member-api/*.md\" \"packages/app-sdk/*.md\" \"examples/**/*.md\"",
+    "lint:md": "markdownlint-cli2 \"README.md\" \"CONTRIBUTING.md\" \"CODE_OF_CONDUCT.md\" \"SPEC.md\" \".github/**/*.md\" \"docs/**/*.md\" \"packages/idp/*.md\" \"packages/member-api/*.md\" \"packages/app-sdk/*.md\" \"examples/**/*.md\"",
     "test": "pnpm --filter @the-migus-group/norm-idp test && pnpm --filter @the-migus-group/norm-sdk test && pnpm --filter @the-migus-group/norm-api test",
     "test:coverage": "pnpm --filter @the-migus-group/norm-idp test:coverage && pnpm --filter @the-migus-group/norm-sdk test:coverage && pnpm --filter @the-migus-group/norm-api test:coverage",
     "test:integration": "pnpm --filter @the-migus-group/norm-idp test:integration",
+    "quality:check": "node scripts/quality-budget.mjs",
+    "quality:update": "node scripts/quality-budget.mjs --update",
     "e2e": "node scripts/run-oidc-roundtrip.mjs",
     "test:roundtrip": "pnpm --filter @the-migus-group/norm-idp test:roundtrip",
     "test:security-exceptions": "node --test scripts/security-exceptions.spec.mjs",
     "test:actions-security": "node --test scripts/validate-actions-security.spec.mjs",
     "test:security-audit": "node --test scripts/security-audit.spec.mjs",
+    "test:quality-budget": "node --test scripts/quality-budget.spec.mjs",
+    "test:agent-config": "node --test scripts/validate-agent-config.spec.mjs",
     "test:release-artifacts": "node --test scripts/release-artifacts.spec.mjs",
     "test:release-context": "node --test scripts/is-main-module.spec.mjs scripts/validate-d1-migrations.spec.mjs scripts/release-artifacts.spec.mjs scripts/release-version.spec.mjs scripts/run-oidc-roundtrip.spec.mjs scripts/self-host-config.spec.mjs scripts/seed-self-host-operator.spec.mjs scripts/verify-github-app-key.spec.mjs scripts/verify-idp-deployment.spec.mjs scripts/verify-member-api-deployment.spec.mjs",
+    "validate:agent-config": "node scripts/validate-agent-config.mjs",
     "validate:d1-migrations": "node scripts/validate-d1-migrations.mjs",
     "validate:security-exceptions": "node scripts/security-exceptions.mjs",
     "validate:actions-security": "node scripts/validate-actions-security.mjs",
     "audit:security": "node scripts/security-audit.mjs",
     "typecheck": "pnpm --filter @the-migus-group/norm-idp typecheck && pnpm --filter @the-migus-group/norm-sdk typecheck && pnpm --filter @the-migus-group/norm-api typecheck",
-    "verify": "pnpm lint && pnpm lint:md && pnpm release:check && pnpm validate:actions-security && pnpm validate:security-exceptions && pnpm validate:d1-migrations && pnpm knip && pnpm typecheck && pnpm test:security-exceptions && pnpm test:actions-security && pnpm test:security-audit && pnpm test:release-context && pnpm test:coverage && pnpm test:integration && pnpm build"
+    "verify": "pnpm lint && pnpm lint:md && pnpm release:check && pnpm validate:agent-config && pnpm validate:actions-security && pnpm validate:security-exceptions && pnpm validate:d1-migrations && pnpm knip && pnpm quality:check && pnpm typecheck && pnpm test:agent-config && pnpm test:quality-budget && pnpm test:security-exceptions && pnpm test:actions-security && pnpm test:security-audit && pnpm test:release-context && pnpm test:coverage && pnpm test:integration && pnpm audit:security && pnpm build && pnpm e2e"
   },
   "devDependencies": {
     "@vitest/coverage-v8": "catalog:",
     "ajv": "catalog:",
     "knip": "catalog:",
     "markdownlint-cli2": "catalog:",
-    "wrangler": "catalog:"
+    "wrangler": "catalog:",
+    "yaml": "catalog:"
   }
 }

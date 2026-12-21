@@ -10,15 +10,25 @@ export default defineConfig({
     coverage: {
       provider: "v8",
       reporter: ["text", "html"],
-      include: ["src/**/*.ts"],
+      include: [
+        "src/auth.ts",
+        "src/crypto.ts",
+        "src/database.ts",
+        "src/env.ts",
+        "src/tenant.ts",
+        "src/token-auth.ts",
+        "src/user-policy.ts",
+        "src/worker.ts",
+        "src/pages/**/*.ts",
+      ],
       exclude: ["**/*.spec.ts", "src/test/**", "src/browser/**"],
       thresholds: {
         // Baseline measured on the Miniflare protocol suite; these floors turn
         // worker/auth coverage into a gate.
-        lines: 62,
-        branches: 50,
-        functions: 66,
-        statements: 58,
+        lines: 72,
+        branches: 64,
+        functions: 70,
+        statements: 70,
         perFile: {
           "src/worker.ts": {
             lines: 65,
