@@ -14,6 +14,22 @@ pnpm verify
 
 Keep pull requests focused. Add tests for changed authorization, audience,
 redirect, origin, cookie, body-size, rate-limit, and disabled-user behavior.
+Security-sensitive, shared-contract, migration, and cross-package changes must
+follow the independent review routes in
+[`.github/AGENT-GOVERNANCE.md`](.github/AGENT-GOVERNANCE.md).
+
+`pnpm verify` is the complete local gate. It includes linting, type checking,
+configuration validation, quality budgets, unit and integration coverage,
+dependency auditing, production builds, and the Playwright OIDC roundtrip.
+Install Chromium once with:
+
+```bash
+pnpm --filter @the-migus-group/norm-idp exec playwright install chromium
+```
+
+Coverage and quality floors are regression gates. Do not lower them to make a
+change pass. Refactor the implementation or add the missing test; a reduced
+legacy quality budget may be refreshed with `pnpm quality:update`.
 
 ## Contribution scope
 

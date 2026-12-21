@@ -5,6 +5,7 @@
 /pnpm-lock.yaml @amigus
 /security-exceptions.json @amigus
 /security-exceptions.schema.json @amigus
+/quality-budget.json @amigus
 
 # Authentication, authorization, and identity data
 /packages/idp/src/auth.ts @amigus

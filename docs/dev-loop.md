@@ -11,7 +11,7 @@ individually so you can iterate quickly.
 | One package's unit tests (watch) | `pnpm --filter @the-migus-group/norm-idp test -- watch` or `pnpm --filter @the-migus-group/norm-api exec vitest` | seconds |
 | One package's unit tests + coverage gate | `pnpm --filter @the-migus-group/norm-idp test:coverage` | ~35 s (idp), <5 s (others) |
 | IdP worker protocol suite (Miniflare) + coverage gate | `pnpm test:integration` | ~60 s |
-| Everything CI runs on a PR | `pnpm verify` | ~4 min |
+| Everything CI runs on a PR | `pnpm verify` | ~6 min |
 | Browser e2e (OIDC roundtrip) | `pnpm e2e` | ~2 min |
 
 ## Coverage is enforced, not advisory
@@ -23,7 +23,8 @@ Every vitest lane carries thresholds in its config:
   (`worker.ts`, `auth.ts`, `tenant.ts`, `database.ts`, `crypto.ts`, pages)
   are excluded here because the integration lane owns them.
 - `packages/idp/vitest.integration.config.ts` — the Miniflare protocol suite
-  carries per-file floors for the worker and auth modules.
+  is now run with coverage and owns the worker, auth, configuration, persistence,
+  crypto, and page modules. Its aggregate and per-file floors are enforced.
 - `packages/member-api/vitest.config.ts`, `packages/app-sdk/vitest.config.ts`
   — global plus per-file floors.
 
@@ -57,13 +58,23 @@ integration suite covers key-rotation, schema, and adversarial protocol
 checks, and the external Supabase/Lovable callback remains a per-tenant
 release gate.
 
-## Knip and complexity
+## Knip and the quality ratchet
 
 `knip.json` feeds `pnpm knip`, which runs inside `pnpm verify`: unused files,
 exports, and dependencies fail the build. It flags entry points and dead code
 across packages and scripts. When knip reports something you actually use, add
 it to `entry` (scripts invoked by CI or runbooks) rather than `ignore`.
 
-ESLint enforces basic hygiene; complex-file guardrails (`complexity`,
-`max-lines`) are not yet enforced — prefer extracting modules over growing the
-worker files, which are the known hot spots.
+`pnpm quality:check` applies strict production-code limits: complexity 15,
+nesting depth 4, 150 lines per function, 5 parameters, and 40 statements per
+function. Existing over-budget functions are recorded in
+[`quality-budget.json`](../quality-budget.json). New or increased debt fails;
+refactors that reduce debt must refresh the budget with
+`pnpm quality:update`. The validator rejects updates that increase debt.
+
+The complete `pnpm verify` command also validates agent configuration and
+runs the browser e2e roundtrip. Install the browser once with:
+
+```bash
+pnpm --filter @the-migus-group/norm-idp exec playwright install chromium
+```
