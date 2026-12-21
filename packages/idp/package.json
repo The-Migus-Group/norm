@@ -25,18 +25,18 @@
     "deprovision:user": "tsx scripts/deprovision-user.ts"
   },
   "dependencies": {
-    "@better-auth/oauth-provider": "1.7.30",
-    "@better-auth/passkey": "1.7.30",
+    "@better-auth/oauth-provider": "1.7.31",
+    "@better-auth/passkey": "1.7.31",
     "@cloudflare/workers-types": "catalog:",
     "@sendgrid/eventwebhook": "catalog:",
-    "better-auth": "1.7.30",
+    "better-auth": "1.7.31",
     "hono": "catalog:",
-    "kysely": "^0.29.0",
+    "kysely": "^0.29.10",
     "kysely-d1": "0.4.0",
     "zod": "catalog:"
   },
   "devDependencies": {
-    "@playwright/test": "^1.66.0",
+    "@playwright/test": "^1.66.1",
     "@types/node": "catalog:",
     "@typescript-eslint/eslint-plugin": "catalog:",
     "@typescript-eslint/parser": "catalog:",
