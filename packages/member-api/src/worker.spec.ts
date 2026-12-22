@@ -103,6 +103,25 @@ describe("member API", () => {
 
   });
 
+  it("rejects an oversized public JSON body with 413", async () => {
+    const app = createApp();
+    const response = await app.request(
+      "http://localhost:8787/v1/contact",
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "Content-Length": "20000",
+        },
+        body: "x".repeat(20_000),
+      },
+      env({ prepare: vi.fn() }),
+    );
+
+    expect(response.status).toBe(413);
+    await expect(response.json()).resolves.toEqual({ error: "invalid_request" });
+  });
+
   it("returns membership claims only to an authenticated internal caller", async () => {
       const secret = "0123456789abcdef0123456789abcdef";
       const database = {
@@ -537,7 +556,7 @@ describe("member API", () => {
       },
       env({ prepare }),
     );
-    expect(oversized.status).toBe(400);
+    expect(oversized.status).toBe(413);
   });
 
   it("accepts a membership application when the optional chapter is empty", async () => {

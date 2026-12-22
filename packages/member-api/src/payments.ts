@@ -1,6 +1,10 @@
 import type { Context, Hono } from "hono";
 import { z } from "zod";
 import {
+  readBoundedRequestText,
+  RequestBodyTooLargeError,
+} from "./body.js";
+import {
   constantTimeSecretEqual,
   sha256Base64Url,
 } from "./internal-identity.js";
@@ -821,15 +825,12 @@ async function readBoundedBody(
   request: Request,
   maxBytes: number,
 ): Promise<{ text: string } | null> {
-  const declaredLength = Number(request.headers.get("content-length") ?? "0");
-  if (Number.isFinite(declaredLength) && declaredLength > maxBytes) return null;
-  let text: string;
   try {
-    text = await request.text();
-  } catch {
+    return { text: await readBoundedRequestText(request, maxBytes) };
+  } catch (error) {
+    if (error instanceof RequestBodyTooLargeError) throw error;
     return null;
   }
-  return new TextEncoder().encode(text).byteLength <= maxBytes ? { text } : null;
 }
 
 async function parseJsonBody(

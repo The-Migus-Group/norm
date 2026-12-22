@@ -37,6 +37,12 @@ interface StoredTokens {
   lastActivityAt: number;
 }
 
+interface PendingLogout {
+  idToken?: string;
+  state: string;
+  createdAt: number;
+}
+
 interface JsonWebKey {
   alg?: string;
   kid?: string;
@@ -415,50 +421,46 @@ export class OidcBrowserClient {
   }
 
   async signOut(): Promise<void> {
+    const pendingLogout = this.readPendingLogout();
     const tokens = this.readTokens();
-    this.clearTokens();
+    const logoutState = pendingLogout?.state ?? randomUrlSafe(24);
     const metadata = await this.metadata();
-    let revocationError: unknown;
-    if (tokens) {
-      if (!metadata.revocation_endpoint) {
-        revocationError = new Error(
-          "The OIDC token-revocation endpoint is unavailable",
-        );
-      } else {
-        const revocations = tokens.refreshToken
-          ? [
-              this.revokeToken(
-            metadata.revocation_endpoint,
-                tokens.refreshToken,
-                "refresh_token",
-              ),
-            ]
-          : [];
-        try {
-          await Promise.all(revocations);
-        } catch (error) {
-          revocationError = error;
-        }
-      }
+    if (!metadata.end_session_endpoint) {
+      throw new Error("The OIDC end-session endpoint is unavailable");
     }
+    const logout = await this.prepareLogout(
+      metadata,
+      tokens,
+      pendingLogout,
+      logoutState,
+    );
+    this.clearTokens();
     if (typeof window !== "undefined") {
-      if (!metadata.end_session_endpoint) {
-        throw new Error("The OIDC end-session endpoint is unavailable");
-      }
       const url = new URL(metadata.end_session_endpoint);
       url.search = new URLSearchParams({
         client_id: this.clientId,
         post_logout_redirect_uri: this.postLogoutRedirectUri,
-        state: randomUrlSafe(24),
-        ...(tokens?.idToken ? { id_token_hint: tokens.idToken } : {}),
+        state: logoutState,
+        ...(logout?.idToken
+          ? { id_token_hint: logout.idToken }
+          : {}),
       }).toString();
       window.location.assign(url.href);
     }
-    if (revocationError) throw revocationError;
   }
 
   clear(): void {
     this.clearTokens();
+    this.storage.removeItem(this.storageKey("logout-pending"));
+  }
+
+  completeLogout(url = window.location.href): boolean {
+    const pending = this.readPendingLogout();
+    if (!pending) return false;
+    const state = new URL(url).searchParams.get("state");
+    if (state !== pending.state) return false;
+    this.clear();
+    return true;
   }
 
   setSessionPolicy(policy: OidcSessionPolicy): void {
@@ -522,8 +524,45 @@ export class OidcBrowserClient {
   }
 
   private async metadata(): Promise<OidcMetadata> {
-    this.metadataPromise ??= this.fetchMetadata();
-    return this.metadataPromise;
+    const pending = this.metadataPromise ?? this.fetchMetadata();
+    this.metadataPromise = pending;
+    try {
+      return await pending;
+    } catch (error) {
+      if (this.metadataPromise === pending) this.metadataPromise = undefined;
+      throw error;
+    }
+  }
+
+  private async prepareLogout(
+    metadata: OidcMetadata,
+    tokens: StoredTokens | null,
+    pending: PendingLogout | null,
+    state: string,
+  ): Promise<PendingLogout | null> {
+    if (pending) return pending;
+    if (tokens?.refreshToken && !metadata.revocation_endpoint) {
+      throw new Error(
+        "The OIDC token-revocation endpoint is unavailable",
+      );
+    }
+    if (tokens?.refreshToken && metadata.revocation_endpoint) {
+      await this.revokeToken(
+        metadata.revocation_endpoint,
+        tokens.refreshToken,
+        "refresh_token",
+      );
+    }
+    const logout = {
+      state,
+      createdAt: Date.now(),
+      ...(tokens?.idToken ? { idToken: tokens.idToken } : {}),
+    } satisfies PendingLogout;
+    this.storage.setItem(
+      this.storageKey("logout-pending"),
+      JSON.stringify(logout),
+    );
+    return logout;
   }
 
   private async fetchMetadata(): Promise<OidcMetadata> {
@@ -644,10 +683,35 @@ export class OidcBrowserClient {
           : {}),
     };
     this.storage.setItem(this.storageKey("tokens"), JSON.stringify(value));
+    this.storage.removeItem(this.storageKey("logout-pending"));
   }
 
   private readTokens(): StoredTokens | null {
-    const value = this.storage.getItem(this.storageKey("tokens"));
+    return this.readStoredTokens("tokens");
+  }
+
+  private readPendingLogout(): PendingLogout | null {
+    const value = this.storage.getItem(this.storageKey("logout-pending"));
+    if (!value) return null;
+    try {
+      const parsed = JSON.parse(value) as Partial<PendingLogout>;
+      if (
+        typeof parsed.state !== "string" ||
+        parsed.state.length === 0 ||
+        typeof parsed.createdAt !== "number" ||
+        (parsed.idToken !== undefined && typeof parsed.idToken !== "string")
+      ) {
+        throw new Error("Invalid pending logout state");
+      }
+      return parsed as PendingLogout;
+    } catch {
+      this.storage.removeItem(this.storageKey("logout-pending"));
+      return null;
+    }
+  }
+
+  private readStoredTokens(suffix: "tokens"): StoredTokens | null {
+    const value = this.storage.getItem(this.storageKey(suffix));
     if (!value) return null;
     try {
       const parsed = JSON.parse(value) as Partial<StoredTokens>;
@@ -664,7 +728,7 @@ export class OidcBrowserClient {
       }
       return parsed as StoredTokens;
     } catch {
-      this.clearTokens();
+      this.storage.removeItem(this.storageKey(suffix));
       return null;
     }
   }

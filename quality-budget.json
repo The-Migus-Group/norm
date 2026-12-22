@@ -193,7 +193,7 @@
       "rule": "max-lines-per-function",
       "metrics": [
         157,
-        2238
+        2231
       ]
     },
     {

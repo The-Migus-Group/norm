@@ -5,12 +5,16 @@ import { z } from "zod";
 import {
   AuthenticationError,
   createTokenVerifier,
-  establishApplicationSession,
+  establishApplicationSessionForPath,
   readMembershipSnapshot,
   StaleMembershipVersionError,
   type TokenVerifier,
   type VerifiedIdentity,
 } from "./auth.js";
+import {
+  readBoundedRequestText,
+  RequestBodyTooLargeError,
+} from "./body.js";
 import {
   findAccountExportRows,
   findMemberProfile,
@@ -530,12 +534,12 @@ export function createApp(dependencies: AppDependencies = {}) {
         "identity",
         dependencies.verifier
           ? verified
-          : await establishApplicationSession({
+          : await establishApplicationSessionForPath({
               issuer: c.env.IDP_ISSUER,
               audience: memberOrigin,
               database: c.env.APP_DB,
               ...(await applicationSessionPolicy(c.env)),
-            }, verified),
+            }, verified, c.req.path),
       );
       try {
         await enforceApiRateLimit(
@@ -583,7 +587,7 @@ export function createApp(dependencies: AppDependencies = {}) {
     }
     const body = c.req.method === "GET"
       ? ""
-      : await c.req.raw.clone().text();
+      : await readBoundedRequestText(c.req.raw.clone(), 65_536);
     const expected = await signInternalRequest(
       c.req.method,
       new URL(c.req.url).pathname,
@@ -2681,7 +2685,6 @@ export function createApp(dependencies: AppDependencies = {}) {
       "Cache-Control": "no-store",
     });
   });
-
   registerCollectionRoutes(app);
   registerAudienceRoutes(app, {
     ...dependencies,
@@ -2694,7 +2697,6 @@ export function createApp(dependencies: AppDependencies = {}) {
     requireDelegateAdmin,
     requireTenantAdmin,
   });
-
   app.notFound((c) => c.json({ error: "not_found" }, 404));
   app.onError((error, c) => {
     if (
@@ -2718,21 +2720,32 @@ export function createApp(dependencies: AppDependencies = {}) {
         "Cache-Control": "no-store",
       });
     }
-    console.error("member_api_failure", {
-      outcome: "failure",
-      route: "/v1/*",
-      error_name: error instanceof Error ? error.name : "unknown",
-      error_message: error instanceof Error ? error.message : "unknown",
-    });
-    return c.json({ error: "service_unavailable" }, 503, {
-      "Cache-Control": "no-store",
-    });
+    logUnexpectedRequestError(error);
+    return unexpectedRequestError(c, error);
   });
 
   return app;
 }
 
 const worker = createApp();
+
+function unexpectedRequestError(c: AppContext, error: Error) {
+  return error instanceof RequestBodyTooLargeError
+    ? c.json({ error: "invalid_request" }, 413, { "Cache-Control": "no-store" })
+    : c.json({ error: "service_unavailable" }, 503, {
+      "Cache-Control": "no-store",
+    });
+}
+
+function logUnexpectedRequestError(error: Error) {
+    if (error instanceof RequestBodyTooLargeError) return;
+    console.error("member_api_failure", {
+      outcome: "failure",
+      route: "/v1/*",
+      error_name: error.name,
+      error_message: error.message,
+    });
+}
 
 export default {
   fetch: worker.fetch,
@@ -2913,8 +2926,13 @@ async function parseScimJson<T>(
   ) {
     return null;
   }
-  const text = await c.req.raw.text();
-  if (new TextEncoder().encode(text).byteLength > 16_384) return null;
+  let text: string;
+  try {
+    text = await readBoundedRequestText(c.req.raw, 16_384);
+  } catch (error) {
+    if (error instanceof RequestBodyTooLargeError) throw error;
+    return null;
+  }
   try {
     const parsed = schema.safeParse(JSON.parse(text));
     return parsed.success ? parsed.data : null;
@@ -3422,18 +3440,13 @@ async function parseJsonBody(
   const contentType = request.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase();
   if (contentType !== "application/json") return null;
 
-  const declaredLength = Number(request.headers.get("content-length") ?? "0");
-  if (Number.isFinite(declaredLength) && declaredLength > maxBytes) {
-    return null;
-  }
-
   let text: string;
   try {
-    text = await request.text();
-  } catch {
+    text = await readBoundedRequestText(request, maxBytes);
+  } catch (error) {
+    if (error instanceof RequestBodyTooLargeError) throw error;
     return null;
   }
-  if (new TextEncoder().encode(text).byteLength > maxBytes) return null;
 
   try {
     return JSON.parse(text) as unknown;

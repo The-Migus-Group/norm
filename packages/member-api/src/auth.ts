@@ -249,6 +249,33 @@ export async function establishApplicationSession(
   };
 }
 
+export async function establishApplicationSessionForPath(
+  options: ApplicationSessionOptions,
+  identity: VerifiedIdentity,
+  path: string,
+): Promise<VerifiedIdentity> {
+  if (path !== "/v1/account/logout") {
+    return establishApplicationSession(options, identity);
+  }
+  const dpopJkt = identity.cnf?.jkt;
+  if (!identity.sid || !dpopJkt) throw new AuthenticationError();
+  const session = await options.database.prepare(
+    `SELECT id
+     FROM app_session
+     WHERE issuer = ? AND subject = ? AND idpSessionId = ? AND dpopJkt = ?`,
+  ).bind(
+    options.audience,
+    identity.sub,
+    identity.sid,
+    dpopJkt,
+  ).first<{ id: string }>();
+  if (!session) throw new AuthenticationError();
+  return {
+    ...identity,
+    authorizationSessionId: session.id,
+  };
+}
+
 export function createD1ReplayStore(database: D1Database): DpopReplayStore {
   return {
     async reserve({ key, expiresAt }: { key: string; expiresAt: Date }) {

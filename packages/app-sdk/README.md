@@ -70,9 +70,11 @@ The SDK implements a public OIDC browser client with no client secret:
 - access and refresh tokens are scoped to `sessionStorage`;
 - concurrent refreshes are deduplicated and refresh-token rotation is
   preserved;
-- logout revokes the refresh grant, clears the self-contained access token,
-  and invokes OIDC end-session; application logout also revokes the
-  server-owned app session;
+- logout revokes the refresh grant, clears access/refresh token storage, and
+  retains only an exact-state pending end-session record (optionally with the
+  ID-token hint); `completeLogout()` validates the returned state before
+  clearing that record. Application logout also revokes the server-owned app
+  session;
 - the OIDC resource token carries the membership snapshot and remains the only
   protected-resource access token;
 - the Cloudflare resource server locally verifies JWT signatures and DPoP,

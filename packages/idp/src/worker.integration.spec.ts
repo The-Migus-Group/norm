@@ -1465,6 +1465,62 @@ describe("IdP protocol roundtrip", () => {
     expect(response.status).toBe(503);
   });
 
+  it("rejects an oversized magic-link body with 413", async () => {
+    const response = await worker.fetch(
+      new Request("https://auth.customer.example/api/auth/sign-in/magic-link", {
+        method: "POST",
+        headers: {
+          Origin: "https://auth.customer.example",
+          "Content-Type": "application/json",
+          "Content-Length": "5000",
+        },
+        body: "x".repeat(5000),
+      }) as Parameters<NonNullable<typeof worker.fetch>>[0],
+      test.env,
+      {} as ExecutionContext,
+    );
+    expect(response.status).toBe(413);
+    await expect(response.json()).resolves.toEqual({ error: "invalid_request" });
+  });
+
+  it("rejects an oversized internal body before checking its signature", async () => {
+    const response = await worker.fetch(
+      new Request("https://auth.customer.example/internal/v1/email", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "Content-Length": "70000",
+          "X-Norm-Internal-Timestamp": String(Date.now()),
+          "X-Norm-Internal-Signature": "invalid",
+        },
+        body: "x".repeat(70_000),
+      }) as Parameters<NonNullable<typeof worker.fetch>>[0],
+      test.env,
+      {} as ExecutionContext,
+    );
+    expect(response.status).toBe(413);
+  });
+
+  it("bounds Better Auth passkey request bodies before forwarding", async () => {
+    const response = await worker.fetch(
+      new Request(
+        "https://auth.customer.example/api/auth/passkey/verify-registration",
+        {
+          method: "POST",
+          headers: {
+            Origin: "https://auth.customer.example",
+            "Content-Type": "application/json",
+            "Content-Length": "20000",
+          },
+          body: "x".repeat(20_000),
+        },
+      ) as Parameters<NonNullable<typeof worker.fetch>>[0],
+      test.env,
+      {} as ExecutionContext,
+    );
+    expect(response.status).toBe(413);
+  });
+
   it("applies the client rate limit before accepting a client secret", async () => {
     let clientLimitCalls = 0;
     const env = {

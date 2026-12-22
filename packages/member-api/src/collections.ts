@@ -2,6 +2,10 @@ import Ajv, { type ValidateFunction } from "ajv";
 import { type Context } from "hono";
 import { z } from "zod";
 import type { VerifiedIdentity } from "./auth.js";
+import {
+  readBoundedRequestText,
+  RequestBodyTooLargeError,
+} from "./body.js";
 import { findMembership } from "./membership.js";
 import type { AppBindings, Variables } from "./worker.js";
 
@@ -858,17 +862,13 @@ async function parseEntityBody(request: Request): Promise<unknown | null> {
     ?.trim()
     .toLowerCase();
   if (contentType !== "application/json") return null;
-  const declaredLength = Number(request.headers.get("content-length") ?? "0");
-  if (Number.isFinite(declaredLength) && declaredLength > MAX_ENTITY_BODY) {
-    return null;
-  }
   let text: string;
   try {
-    text = await request.text();
-  } catch {
+    text = await readBoundedRequestText(request, MAX_ENTITY_BODY);
+  } catch (error) {
+    if (error instanceof RequestBodyTooLargeError) throw error;
     return null;
   }
-  if (new TextEncoder().encode(text).byteLength > MAX_ENTITY_BODY) return null;
   try {
     return JSON.parse(text) as unknown;
   } catch {
