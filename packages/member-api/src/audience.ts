@@ -34,6 +34,10 @@ import {
 import { sha256Base64Url } from "./internal-identity.js";
 import { readPersonPayments } from "./payments.js";
 import type { AppBindings, Variables } from "./worker.js";
+import {
+  readBoundedRequestText,
+  RequestBodyTooLargeError,
+} from "./body.js";
 
 type AudienceContext = Context<{
   Bindings: AppBindings;
@@ -1355,17 +1359,13 @@ async function parseJsonBody(request: Request): Promise<unknown | null> {
   const contentType = request.headers.get("content-type")?.split(";", 1)[0]
     .trim().toLowerCase();
   if (contentType !== "application/json") return null;
-  const declaredLength = Number(request.headers.get("content-length") ?? "0");
-  if (Number.isFinite(declaredLength) && declaredLength > MAX_AUDIENCE_BODY) {
-    return null;
-  }
   let text: string;
   try {
-    text = await request.text();
-  } catch {
+    text = await readBoundedRequestText(request, MAX_AUDIENCE_BODY);
+  } catch (error) {
+    if (error instanceof RequestBodyTooLargeError) throw error;
     return null;
   }
-  if (new TextEncoder().encode(text).byteLength > MAX_AUDIENCE_BODY) return null;
   try {
     return JSON.parse(text) as unknown;
   } catch {

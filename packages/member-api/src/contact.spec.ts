@@ -160,7 +160,7 @@ describe("contact form API", () => {
       },
       environment(database),
     );
-    expect(response.status).toBe(400);
+    expect(response.status).toBe(413);
     expect(verify).not.toHaveBeenCalled();
 
     const invalidSubject = await app.request(

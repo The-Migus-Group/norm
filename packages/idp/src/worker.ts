@@ -14,6 +14,10 @@ import {
   processEmailQueueMessage,
 } from "./email/mailer.js";
 import { ConfigurationError, resolveConfig, type Env, type IdpConfig } from "./env.js";
+import {
+  readBoundedRequestText,
+  RequestBodyTooLargeError,
+} from "./body.js";
 import { logEvent, normalizedRoute, requestSubjectId, safeClientId } from "./logging.js";
 import { consentPage } from "./pages/consent.js";
 import { tenantBrandCss } from "./pages/brand-css.js";
@@ -46,6 +50,7 @@ type HonoVariables = {
 
 const MAGIC_LINK_BINDING_COOKIE = "__Host-norm-magic-link";
 const MAGIC_LINK_BINDING_PATTERN = /^[A-Za-z0-9_-]{43}$/u;
+const MAX_BETTER_AUTH_BODY = 16_384;
 
 const app = new Hono<{ Bindings: Env; Variables: HonoVariables }>();
 
@@ -86,7 +91,10 @@ app.use("*", async (c, next) => {
     await next();
     status = c.res.status;
   } catch (error) {
-    status = 503;
+    status = error instanceof RequestBodyTooLargeError ? 413 : 503;
+    if (error instanceof RequestBodyTooLargeError) {
+      return c.json({ error: "invalid_request" }, 413);
+    }
     if (error instanceof ConfigurationError) {
       return c.json({ error: "service_unavailable" }, 503);
     }
@@ -272,12 +280,10 @@ app.post("/api/email-events/sendgrid", async (c) => {
 
   let text: string;
   try {
-    text = await c.req.text();
-  } catch {
+    text = await readBoundedRequestText(c.req.raw, 1_048_576);
+  } catch (error) {
+    if (error instanceof RequestBodyTooLargeError) throw error;
     return noStore(Response.json({ error: "invalid_request" }, { status: 400 }));
-  }
-  if (new TextEncoder().encode(text).byteLength > 1_048_576) {
-    return noStore(Response.json({ error: "invalid_request" }, { status: 413 }));
   }
 
   const timestamp = c.req.header("X-Twilio-Email-Event-Webhook-Timestamp");
@@ -807,7 +813,9 @@ async function getUserInfoResponse(
     return rateLimitFailure(error);
   }
   return noStore(await sanitizeUserInfoResponse(
-    sanitizeAuthFailure(await createAuth(env, config, executionCtx).handler(request)),
+    sanitizeAuthFailure(await createAuth(env, config, executionCtx).handler(
+      await boundedBetterAuthRequest(request),
+    )),
   ));
 }
 
@@ -827,7 +835,7 @@ app.all("/api/auth/*", async (c) => {
   if (!isAllowedAuthPath(path)) return c.notFound();
   return sanitizeAuthFailure(await createAuth(c.env, config, c.executionCtx, {
     hintedLogout: path === "/api/auth/oauth2/end-session",
-  }).handler(c.req.raw));
+  }).handler(await boundedBetterAuthRequest(c.req.raw)));
 });
 
 app.get("/__test/mailbox", (c) => {
@@ -924,7 +932,11 @@ app.post("/__test/seed", async (c) => {
 
 app.notFound((c) => c.json({ error: "not_found" }, 404));
 
-app.onError((_error, c) => c.json({ error: "service_unavailable" }, 503));
+app.onError((error, c) =>
+  error instanceof RequestBodyTooLargeError
+    ? c.json({ error: "invalid_request" }, 413)
+    : c.json({ error: "service_unavailable" }, 503)
+);
 
 const magicLinkSchema = z.object({
   email: z.email().max(254),
@@ -1072,7 +1084,9 @@ app.use("/internal/v1/*", async (c, next) => {
   if (!Number.isSafeInteger(timestamp) || Math.abs(Date.now() - timestamp) > 30_000) {
     return c.json({ error: "unauthorized" }, 401);
   }
-  const body = c.req.method === "GET" ? "" : await c.req.raw.clone().text();
+  const body = c.req.method === "GET"
+    ? ""
+    : await readBoundedRequestText(c.req.raw.clone(), 65_536);
   const expected = await signInternalRequest(
     c.req.method,
     new URL(c.req.url).pathname + new URL(c.req.url).search,
@@ -1375,8 +1389,13 @@ async function parseJsonBody<T>(
   maxBytes: number,
 ): Promise<T | null> {
   if (!request.headers.get("content-type")?.toLowerCase().includes("application/json")) return null;
-  const text = await request.text();
-  if (new TextEncoder().encode(text).byteLength > maxBytes) return null;
+  let text: string;
+  try {
+    text = await readBoundedRequestText(request, maxBytes);
+  } catch (error) {
+    if (error instanceof RequestBodyTooLargeError) throw error;
+    return null;
+  }
   try {
     const parsed = schema.safeParse(JSON.parse(text));
     return parsed.success ? parsed.data : null;
@@ -1601,6 +1620,21 @@ function isAllowedAuthPath(pathname: string): boolean {
     "/api/auth/passkey/verify-authentication",
     "/api/auth/passkey/list-user-passkeys",
   ].includes(pathname);
+}
+
+async function boundedBetterAuthRequest(request: Request): Promise<Request> {
+  if (!request.body) return request;
+  const body = await readBoundedRequestText(
+    request.clone(),
+    MAX_BETTER_AUTH_BODY,
+  );
+  const headers = new Headers(request.headers);
+  headers.delete("Content-Length");
+  return new Request(request.url, {
+    method: request.method,
+    headers,
+    body,
+  });
 }
 
 function isAuthorizedTestMailbox(request: Request, config: IdpConfig): boolean {

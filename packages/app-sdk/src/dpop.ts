@@ -77,10 +77,35 @@ async function loadOrCreateKeyPair(clientId: string): Promise<StoredKeyPair> {
   if (typeof indexedDB !== "undefined") {
     const database = await openDatabase();
     const stored = await readRecord(database, clientId);
-    if (stored) return stored;
+    if (stored) {
+      if (!isStoredKeyPair(stored)) {
+        throw new Error("The stored DPoP key pair is invalid");
+      }
+      return stored;
+    }
     const pair = await generateKeyPair();
     await writeRecord(database, clientId, pair);
     return pair;
+  }
+
+  function isStoredKeyPair(value: unknown): value is StoredKeyPair {
+    if (!value || typeof value !== "object") return false;
+    const pair = value as Partial<StoredKeyPair>;
+    const privateKey = pair.privateKey;
+    const publicKey = pair.publicKey;
+    if (!privateKey || !publicKey) return false;
+    const privateAlgorithm = privateKey.algorithm as EcKeyAlgorithm;
+    const publicAlgorithm = publicKey.algorithm as EcKeyAlgorithm;
+    return privateKey.type === "private" &&
+      privateKey.extractable === false &&
+      privateAlgorithm.name === "ECDSA" &&
+      privateAlgorithm.namedCurve === "P-256" &&
+      privateKey.usages.includes("sign") &&
+      publicKey.type === "public" &&
+      publicKey.extractable === true &&
+      publicAlgorithm.name === "ECDSA" &&
+      publicAlgorithm.namedCurve === "P-256" &&
+      publicKey.usages.includes("verify");
   }
   return generateKeyPair();
 }

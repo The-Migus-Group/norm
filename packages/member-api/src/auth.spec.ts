@@ -5,6 +5,7 @@ import {
   AuthenticationError,
   createTokenVerifier,
   establishApplicationSession,
+  establishApplicationSessionForPath,
   readMembershipSnapshot,
   StaleMembershipVersionError,
   type VerifiedIdentity,
@@ -229,6 +230,17 @@ describe("member API token verification", () => {
         lastActivityAt: new Date().toISOString(),
       }),
     }, identity)).rejects.toBeInstanceOf(AuthenticationError);
+
+    await expect(establishApplicationSessionForPath({
+      ...options,
+      database: sessionDatabase({
+        version: 9,
+        revokedAt: new Date().toISOString(),
+        lastActivityAt: new Date().toISOString(),
+      }),
+    }, identity, "/v1/account/logout")).resolves.toMatchObject({
+      authorizationSessionId: "application-session",
+    });
   });
 
   it("represents a pending application in the live membership snapshot", async () => {

@@ -212,6 +212,171 @@ describe("OidcBrowserClient", () => {
       .toBe("https://app.example.com");
   });
 
+  it("keeps stored tokens when OIDC revocation fails", async () => {
+    const storage = new MemoryStorage();
+    const stored = JSON.stringify({
+      accessToken: "access-token",
+      expiresAt: Date.now() + 60_000,
+      refreshToken: "refresh-token",
+      idToken: "id-token",
+      startedAt: Date.now(),
+      lastActivityAt: Date.now(),
+    });
+    storage.setItem(`norm:${clientId}:tokens`, stored);
+    const assign = vi.fn();
+    vi.stubGlobal("window", {
+      location: { assign },
+      sessionStorage: storage,
+      localStorage: storage,
+    });
+    const fetchImpl = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json(discovery()))
+      .mockResolvedValueOnce(new Response(null, { status: 503 }));
+    const client = new OidcBrowserClient({
+      issuer,
+      clientId,
+      redirectUri,
+      storage,
+      fetchImpl,
+    });
+
+    await expect(client.signOut()).rejects.toThrow(
+      "The OIDC token revocation failed",
+    );
+    expect(storage.getItem(`norm:${clientId}:tokens`)).toBe(stored);
+    expect(assign).not.toHaveBeenCalled();
+  });
+
+  it("retries end-session after a prior redirect without requiring tokens", async () => {
+    const storage = new MemoryStorage();
+    storage.setItem(
+      `norm:${clientId}:tokens`,
+      JSON.stringify({
+        accessToken: "access-token",
+        expiresAt: Date.now() + 60_000,
+        refreshToken: "refresh-token",
+        idToken: "id-token",
+        startedAt: Date.now(),
+        lastActivityAt: Date.now(),
+      }),
+    );
+    const assign = vi.fn();
+    vi.stubGlobal("window", {
+      location: { assign },
+      sessionStorage: storage,
+      localStorage: storage,
+    });
+    const fetchImpl = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json(discovery()))
+      .mockResolvedValueOnce(Response.json({}))
+      .mockResolvedValueOnce(Response.json(discovery()));
+    const client = new OidcBrowserClient({
+      issuer,
+      clientId,
+      redirectUri,
+      storage,
+      fetchImpl,
+    });
+
+    await client.signOut();
+    await client.signOut();
+
+    expect(storage.getItem(`norm:${clientId}:tokens`)).toBeNull();
+    expect(JSON.parse(
+      storage.getItem(`norm:${clientId}:logout-pending`)!,
+    )).not.toHaveProperty("accessToken");
+    expect(JSON.parse(
+      storage.getItem(`norm:${clientId}:logout-pending`)!,
+    )).not.toHaveProperty("refreshToken");
+    expect(assign).toHaveBeenCalledTimes(2);
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+    expect(
+      fetchImpl.mock.calls.filter(([input]) =>
+        String(input).includes("/api/auth/oauth2/revoke")
+      ),
+    ).toHaveLength(1);
+
+    const redirect = new URL(assign.mock.calls[0]![0] as string);
+    expect(client.completeLogout(
+      `https://app.example.com/?state=${redirect.searchParams.get("other") ?? "wrong"}`,
+    )).toBe(false);
+    expect(client.completeLogout(
+      `https://app.example.com/?state=${redirect.searchParams.get("state")}`,
+    )).toBe(true);
+    expect(storage.getItem(`norm:${clientId}:logout-pending`)).toBeNull();
+  });
+
+  it("retries discovery after a failed end-session attempt", async () => {
+    const storage = new MemoryStorage();
+    const assign = vi.fn();
+    vi.stubGlobal("window", {
+      location: { assign },
+      sessionStorage: storage,
+      localStorage: storage,
+    });
+    const fetchImpl = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response(null, { status: 503 }))
+      .mockResolvedValueOnce(Response.json(discovery()));
+    const client = new OidcBrowserClient({
+      issuer,
+      clientId,
+      redirectUri,
+      storage,
+      fetchImpl,
+    });
+
+    await expect(client.signOut()).rejects.toThrow(
+      "Unable to load OIDC discovery metadata",
+    );
+    await client.signOut();
+
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+    expect(assign).toHaveBeenCalledOnce();
+    const redirect = new URL(assign.mock.calls[0]![0] as string);
+    expect(client.completeLogout(
+      `https://app.example.com/?state=${redirect.searchParams.get("state")}`,
+    )).toBe(true);
+  });
+
+  it("logs out access-token-only sessions without a revocation endpoint", async () => {
+    const storage = new MemoryStorage();
+    storage.setItem(
+      `norm:${clientId}:tokens`,
+      JSON.stringify({
+        accessToken: "access-token",
+        expiresAt: Date.now() + 60_000,
+        idToken: "id-token",
+        startedAt: Date.now(),
+        lastActivityAt: Date.now(),
+      }),
+    );
+    const assign = vi.fn();
+    vi.stubGlobal("window", {
+      location: { assign },
+      sessionStorage: storage,
+      localStorage: storage,
+    });
+    const fetchImpl = vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json({
+      ...discovery(),
+      revocation_endpoint: undefined,
+    }));
+    const client = new OidcBrowserClient({
+      issuer,
+      clientId,
+      redirectUri,
+      storage,
+      fetchImpl,
+    });
+
+    await client.signOut();
+
+    expect(storage.getItem(`norm:${clientId}:tokens`)).toBeNull();
+    expect(assign).toHaveBeenCalledOnce();
+  });
+
   it("completes popup sign-in through the callback relay and stores tokens opener-side", async () => {
     const storage = new MemoryStorage();
     const popup = { closed: false, close: vi.fn(), focus: vi.fn() };

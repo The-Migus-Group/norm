@@ -30,17 +30,17 @@ export default defineConfig({
         "src/pages/**",
       ],
       thresholds: {
-        lines: 79,
-        branches: 60,
-        functions: 78,
-        statements: 79,
+        lines: 86,
+        branches: 70,
+        functions: 90,
+        statements: 82,
         // Floors apply to every module the unit lane owns, so new utility
         // code cannot land without a spec.
         perFile: {
-          lines: 69,
-          branches: 40,
-          functions: 55,
-          statements: 68,
+          lines: 80,
+          branches: 60,
+          functions: 65,
+          statements: 70,
         },
       },
     },

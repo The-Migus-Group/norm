@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DpopKeyManager } from "./dpop.js";
 
 function decodeSegment(segment: string): Record<string, unknown> {
@@ -8,7 +8,65 @@ function decodeSegment(segment: string): Record<string, unknown> {
   >;
 }
 
+type TestCallback = (() => void) | null;
+
+function installIndexedDb(): { store: Map<string, unknown> } {
+  const store = new Map<string, unknown>();
+  const transaction = {
+    oncomplete: null as TestCallback,
+    onerror: null as TestCallback,
+    objectStore: () => ({
+      get(clientId: string) {
+        const request = {
+          result: store.get(clientId),
+          onerror: null as TestCallback,
+          onsuccess: null as TestCallback,
+        };
+        queueMicrotask(() => request.onsuccess?.());
+        return request;
+      },
+      put(pair: unknown, clientId: string) {
+        store.set(clientId, pair);
+        queueMicrotask(() => transaction.oncomplete?.());
+        return {};
+      },
+    }),
+  };
+  const database = {
+    objectStoreNames: { contains: () => false },
+    createObjectStore: vi.fn(),
+    transaction: () => transaction,
+  };
+  const factory = {
+    open: () => {
+      const request = {
+        result: database,
+        onerror: null as TestCallback,
+        onupgradeneeded: null as TestCallback,
+        onsuccess: null as TestCallback,
+      };
+      queueMicrotask(() => {
+        request.onupgradeneeded?.();
+        request.onsuccess?.();
+      });
+      return request;
+    },
+  };
+  vi.stubGlobal("indexedDB", factory as unknown as IDBFactory);
+  return { store };
+}
+
 describe("DpopKeyManager", () => {
+  let store: Map<string, unknown>;
+
+  beforeEach(() => {
+    ({ store } = installIndexedDb());
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
   it("derives a stable public-key thumbprint", async () => {
     const manager = new DpopKeyManager("client-a");
     const first = await manager.thumbprint();
@@ -67,9 +125,45 @@ describe("DpopKeyManager", () => {
     const manager = new DpopKeyManager("client-a");
     const first = await manager.proof({ method: "GET", url: "https://api.example/a" });
     const second = await manager.proof({ method: "GET", url: "https://api.example/a" });
-    const firstJwk = decodeSegment(first.split(".")[1]).jwk;
-    const secondJwk = decodeSegment(second.split(".")[1]).jwk;
+    const firstJwk = decodeSegment(first.split(".")[0]).jwk;
+    const secondJwk = decodeSegment(second.split(".")[0]).jwk;
     expect(firstJwk).toEqual(secondJwk);
     expect(first).not.toBe(second);
+  });
+
+  it("restores a persisted non-extractable key for a new manager", async () => {
+    const first = new DpopKeyManager("client-persisted");
+    const firstProof = await first.proof({
+      method: "GET",
+      url: "https://api.example/persisted",
+    });
+    expect(store.has("client-persisted")).toBe(true);
+    const persisted = store.get("client-persisted") as {
+      privateKey: CryptoKey;
+      publicKey: CryptoKey;
+    };
+    expect(persisted.privateKey.extractable).toBe(false);
+    expect(persisted.privateKey.type).toBe("private");
+
+    const second = new DpopKeyManager("client-persisted");
+    const secondProof = await second.proof({
+      method: "POST",
+      url: "https://api.example/persisted",
+    });
+    const firstJwk = decodeSegment(firstProof.split(".")[0]).jwk;
+    const secondJwk = decodeSegment(secondProof.split(".")[0]).jwk;
+    expect(secondJwk).toEqual(firstJwk);
+  });
+
+  it("fails closed for a corrupted persisted key pair", async () => {
+    store.set("client-corrupted", {
+      privateKey: { type: "private", extractable: true },
+      publicKey: { type: "public" },
+    });
+    const manager = new DpopKeyManager("client-corrupted");
+    await expect(manager.proof({
+      method: "GET",
+      url: "https://api.example/corrupted",
+    })).rejects.toThrow("stored DPoP key pair is invalid");
   });
 });

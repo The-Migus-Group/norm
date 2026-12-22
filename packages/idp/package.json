@@ -17,7 +17,7 @@
     "lint:fix": "eslint \"src/**/*.ts\" \"scripts/**/*.ts\" --fix",
     "test": "vitest run",
     "test:coverage": "vitest run --coverage",
-    "test:integration": "vitest run --config vitest.integration.config.ts",
+    "test:integration": "vitest run --config vitest.integration.config.ts --coverage",
     "test:roundtrip": "tsx scripts/oidc-roundtrip.ts",
     "typecheck": "tsc --noEmit",
     "seed:client": "tsx scripts/seed-client.ts",

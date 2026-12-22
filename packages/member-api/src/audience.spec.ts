@@ -124,6 +124,54 @@ async function publishEntity(
 }
 
 describe("person-centered audience lifecycle", () => {
+  it("rejects an oversized audience body before verification", async () => {
+    const database = sqliteDatabase();
+    const verify = vi.fn(async () => undefined);
+    const app = createApp({ verifyAudienceTurnstile: verify });
+    const response = await app.request(
+      `${origin}/v1/newsletter/subscriptions`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "Content-Length": "20000",
+        },
+        body: "x".repeat(20_000),
+      },
+      environment(database),
+    );
+
+    expect(response.status).toBe(413);
+    expect(verify).not.toHaveBeenCalled();
+  });
+
+  it("rejects an unreadable audience body as an invalid request", async () => {
+    const database = sqliteDatabase();
+    const verify = vi.fn(async () => undefined);
+    const app = createApp({ verifyAudienceTurnstile: verify });
+    const request = new Request(
+      `${origin}/v1/newsletter/subscriptions`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: new ReadableStream<Uint8Array>({
+          pull(controller) {
+            controller.error(new Error("stream failure"));
+          },
+        }),
+        ...({ duplex: "half" } as RequestInit),
+      },
+    );
+    const response = await app.request(
+      request,
+      undefined,
+      environment(database),
+    );
+
+    expect(response.status).toBe(400);
+    expect(verify).not.toHaveBeenCalled();
+  });
+
   it("confirms a newsletter relation without creating an identity or membership", async () => {
     const database = sqliteDatabase();
     await publishEntity(database, "newsletters", "weekly");
