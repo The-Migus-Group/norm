@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.14.1](https://github.com/The-Migus-Group/norm/compare/v0.14.0...v0.14.1) (2026-12-22)
+
+
+### Bug Fixes
+
+* publish verified live tenant path ([#16](https://github.com/The-Migus-Group/norm/issues/16)) ([124aef0](https://github.com/The-Migus-Group/norm/commit/124aef053a6b19246dca972c617cd88e1790f9df))
+
 ## [0.14.0](https://github.com/The-Migus-Group/norm/compare/v0.13.0...v0.14.0) (2026-12-20)
 
 
