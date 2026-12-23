@@ -519,6 +519,153 @@ describe("person-centered audience lifecycle", () => {
     ).first()).toEqual({ count: 0 });
   });
 
+  it("batches verified email expansion for an exact tenant relationship", async () => {
+    const database = sqliteDatabase();
+    const now = "2026-01-01T00:00:00.000Z";
+    await database.prepare(
+      `INSERT INTO membership (
+         id, issuer, subject, identityEmail, identityDisplayName, status,
+         rolesJson, createdAt, updatedAt
+       ) VALUES ('delegate-membership', ?, 'delegate', 'delegate@example.com',
+         'Delegate', 'active', '["member","delegate_admin"]', ?, ?)`,
+    ).bind(issuer, now, now).run();
+    for (const [id, tenantId, status] of [
+      ["subscriber", "example", "active"],
+      ["split-relationship", "example", "active"],
+      ["suppressed-person", "example", "suppressed"],
+      ["pending-subscriber", "example", "active"],
+      ["unverified-subscriber", "example", "active"],
+      ["superseded-subscriber", "example", "active"],
+      ["other-tenant", "other", "active"],
+    ]) {
+      await database.prepare(
+        `INSERT INTO person (
+           id, issuer, tenantId, displayName, status, attributesJson, source,
+           createdAt, updatedAt
+         ) VALUES (?, ?, ?, ?, ?, '{}', 'test', ?, ?)`,
+      ).bind(id, issuer, tenantId, id, status, now, now).run();
+    }
+    for (const [id, personId, email, status] of [
+      ["subscriber-verified", "subscriber", "subscriber@example.com", "verified"],
+      ["subscriber-unverified", "subscriber", "alternate@example.com", "unverified"],
+      ["split-email", "split-relationship", "split@example.com", "verified"],
+      ["suppressed-email", "suppressed-person", "suppressed@example.com", "verified"],
+      ["pending-email", "pending-subscriber", "pending@example.com", "verified"],
+      ["unverified-email", "unverified-subscriber", "unverified@example.com", "unverified"],
+      ["superseded-email", "superseded-subscriber", "superseded@example.com", "verified"],
+      ["other-tenant-email", "other-tenant", "other@example.com", "verified"],
+    ]) {
+      await database.prepare(
+        `INSERT INTO person_email (
+           id, issuer, personId, email, emailDigest, status, verifiedAt,
+           source, createdAt, updatedAt
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, 'test', ?, ?)`,
+      ).bind(
+        id,
+        issuer,
+        personId,
+        email,
+        `legacy:${id}`,
+        status,
+        status === "verified" ? now : null,
+        now,
+        now,
+      ).run();
+    }
+    for (const [
+      id,
+      personId,
+      relationType,
+      entityCollection,
+      entityId,
+      status,
+      supersededById,
+    ] of [
+      ["subscriber-relation", "subscriber", "newsletter_subscriber", "newsletters", "weekly", "active", null],
+      ["split-newsletter", "split-relationship", "newsletter_subscriber", "newsletters", "monthly", "active", null],
+      ["split-donor", "split-relationship", "donor", "newsletters", "weekly", "active", null],
+      ["suppressed-relation", "suppressed-person", "newsletter_subscriber", "newsletters", "weekly", "active", null],
+      ["pending-relation", "pending-subscriber", "newsletter_subscriber", "newsletters", "weekly", "pending", null],
+      ["unverified-relation", "unverified-subscriber", "newsletter_subscriber", "newsletters", "weekly", "active", null],
+      ["superseded-relation", "superseded-subscriber", "newsletter_subscriber", "newsletters", "weekly", "active", "replacement"],
+      ["other-tenant-relation", "other-tenant", "newsletter_subscriber", "newsletters", "weekly", "active", null],
+    ]) {
+      await database.prepare(
+        `INSERT INTO person_relationship (
+           id, issuer, personId, relationType, entityCollection, entityId,
+           status, attributesJson, source, supersededById, createdAt, updatedAt
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, '{}', 'test', ?, ?, ?)`,
+      ).bind(
+        id,
+        issuer,
+        personId,
+        relationType,
+        entityCollection,
+        entityId,
+        status,
+        supersededById,
+        now,
+        now,
+      ).run();
+    }
+    const app = createApp({
+      verifier: async () => ({
+        sub: "delegate",
+        email: "delegate@example.com",
+        emailVerified: true,
+      }),
+    });
+    const response = await app.request(
+      `${origin}/v1/admin/people?relationType=newsletter_subscriber` +
+        "&relationStatus=active&entityCollection=newsletters&entityId=weekly" +
+        "&personStatus=active&emailStatus=verified&include=emails",
+      { headers: { Authorization: "Bearer delegate" } },
+      environment(database),
+    );
+    expect(response.status).toBe(200);
+    expect(response.headers.get("Cache-Control")).toBe("no-store");
+    await expect(response.json()).resolves.toEqual({
+      people: [{
+        id: "subscriber",
+        displayName: "subscriber",
+        status: "active",
+        attributes: {},
+        source: "test",
+        createdAt: now,
+        updatedAt: now,
+        emails: [{
+          id: "subscriber-verified",
+          email: "subscriber@example.com",
+          status: "verified",
+          verifiedAt: now,
+        }],
+      }],
+      totalCount: 1,
+      nextCursor: null,
+    });
+    const invalid = await app.request(
+      `${origin}/v1/admin/people?relationStatus=active`,
+      { headers: { Authorization: "Bearer delegate" } },
+      environment(database),
+    );
+    expect(invalid.status).toBe(400);
+
+    const invalidCursor = await app.request(
+      `${origin}/v1/admin/people?cursor=not-a-cursor`,
+      { headers: { Authorization: "Bearer delegate" } },
+      environment(database),
+    );
+    expect(invalidCursor.status).toBe(400);
+    expect(invalidCursor.headers.get("Cache-Control")).toBe("no-store");
+
+    const tenantOverride = await app.request(
+      `${origin}/v1/admin/people?tenantId=other`,
+      { headers: { Authorization: "Bearer delegate" } },
+      environment(database),
+    );
+    expect(tenantOverride.status).toBe(400);
+  });
+
   it("applies live member roles to admin people and merge operations", async () => {
     const database = sqliteDatabase();
     const now = "2026-01-01T00:00:00.000Z";

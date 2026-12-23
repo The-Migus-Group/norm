@@ -1,6 +1,9 @@
 import { beforeEach, describe, expect, it, type Mock, vi } from "vitest";
 import type { ApiClient } from "./api-client.js";
-import { RelationshipsClient } from "./relationships.js";
+import {
+  RelationshipsClient,
+  type PersonPage,
+} from "./relationships.js";
 
 interface MockApiClient extends ApiClient {
   get: Mock;
@@ -97,5 +100,81 @@ describe("RelationshipsClient", () => {
       "/v1/admin/payments/payment-1",
       { personId: "person-1" },
     );
+  });
+
+  it("pages, expands, and deduplicates verified subscriber emails", async () => {
+    api.get
+      .mockResolvedValueOnce({
+        people: [{
+          id: "person-1",
+          emails: [{ email: "one@example.com" }],
+        }, {
+          id: "person-2",
+          emails: [{ email: "duplicate@example.com" }],
+        }],
+        totalCount: 3,
+        nextCursor: "next",
+      })
+      .mockResolvedValueOnce({
+        people: [{
+          id: "person-3",
+          emails: [
+            { email: "duplicate@example.com" },
+            { email: "two@example.com" },
+          ],
+        }],
+        totalCount: 3,
+        nextCursor: null,
+      });
+
+    await expect(client.adminVerifiedEmails({
+      relationType: "newsletter_subscriber",
+      relationStatus: "active",
+      entityCollection: "newsletters",
+      entityId: "weekly",
+      limit: 2,
+    })).resolves.toEqual([
+      "one@example.com",
+      "duplicate@example.com",
+      "two@example.com",
+    ]);
+    expect(api.get).toHaveBeenNthCalledWith(
+      1,
+      "/v1/admin/people?relationType=newsletter_subscriber" +
+        "&relationStatus=active&entityCollection=newsletters" +
+        "&entityId=weekly&limit=2&personStatus=active" +
+        "&emailStatus=verified&include=emails",
+    );
+    expect(api.get).toHaveBeenNthCalledWith(
+      2,
+      "/v1/admin/people?relationType=newsletter_subscriber" +
+        "&relationStatus=active&entityCollection=newsletters" +
+        "&entityId=weekly&limit=2&personStatus=active" +
+        "&emailStatus=verified&include=emails&cursor=next",
+    );
+  });
+
+  it("does not yield a page with a repeated cursor", async () => {
+    api.get
+        .mockResolvedValueOnce({
+          people: [{ id: "person-1" }],
+          totalCount: 2,
+          nextCursor: "repeated",
+        })
+        .mockResolvedValueOnce({
+          people: [{ id: "person-2" }],
+          totalCount: 2,
+          nextCursor: "repeated",
+        });
+    const pages: PersonPage[] = [];
+    const consume = async () => {
+        for await (const page of client.adminListPages()) pages.push(page);
+    };
+
+    await expect(consume()).rejects.toThrow(
+        "Person list returned a repeated pagination cursor",
+    );
+    expect(pages).toHaveLength(1);
+    expect(pages[0]).toMatchObject({ nextCursor: "repeated" });
   });
 });

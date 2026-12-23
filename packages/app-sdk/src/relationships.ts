@@ -20,6 +20,7 @@ export interface PersonSummary {
   source: string | null;
   createdAt: string;
   updatedAt: string;
+  emails?: PersonEmail[];
 }
 
 export interface PersonEmail {
@@ -100,8 +101,12 @@ export interface PersonListOptions {
   identifier?: string;
   namespace?: string;
   relationType?: string;
+  relationStatus?: string;
   entityCollection?: string;
   entityId?: string;
+  personStatus?: Exclude<PersonStatus, "merged">;
+  emailStatus?: PersonEmailStatus;
+  include?: "emails";
 }
 
 export interface PersonCreate {
@@ -254,6 +259,43 @@ export class RelationshipsClient {
 
   adminList(options: PersonListOptions = {}): Promise<PersonPage> {
     return this.api.get(`/v1/admin/people${queryString(options)}`);
+  }
+
+  async *adminListPages(
+    options: PersonListOptions = {},
+  ): AsyncGenerator<PersonPage> {
+    const seen = new Set(options.cursor ? [options.cursor] : []);
+    let cursor = options.cursor;
+    do {
+      const page = await this.adminList({ ...options, cursor });
+      if (page.nextCursor) {
+        if (seen.has(page.nextCursor)) {
+          throw new Error("Person list returned a repeated pagination cursor");
+        }
+        seen.add(page.nextCursor);
+      }
+      yield page;
+      if (!page.nextCursor) return;
+      cursor = page.nextCursor;
+    } while (true);
+  }
+
+  async adminVerifiedEmails(
+    options: PersonListOptions = {},
+  ): Promise<string[]> {
+    const emails = new Set<string>();
+    const pages = this.adminListPages({
+      ...options,
+      personStatus: "active",
+      emailStatus: "verified",
+      include: "emails",
+    });
+    for await (const page of pages) {
+      for (const person of page.people) {
+        for (const email of person.emails ?? []) emails.add(email.email);
+      }
+    }
+    return [...emails];
   }
 
   adminCreate(person: PersonCreate): Promise<PersonSummary> {

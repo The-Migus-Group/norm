@@ -162,12 +162,27 @@ const adminPersonListSchema = z.object({
   identifier: identifierSchema.optional(),
   namespace: audienceSlug.optional(),
   relationType: audienceSlug.optional(),
+  relationStatus: audienceSlug.optional(),
   entityCollection: audienceSlug.optional(),
   entityId: identifierSchema.optional(),
+  personStatus: z.enum(["active", "suppressed", "erased"]).optional(),
+  emailStatus: z.enum([
+    "unverified",
+    "verified",
+    "suppressed",
+    "merged",
+  ]).optional(),
+  include: z.enum(["emails"]).optional(),
 }).strict().refine(
   (value) =>
     (value.entityCollection === undefined) === (value.entityId === undefined),
   "Entity collection and ID must be provided together",
+).refine(
+  (value) =>
+    value.relationStatus === undefined ||
+      value.relationType !== undefined ||
+      value.entityCollection !== undefined,
+  "Relationship status requires a relationship filter",
 );
 
 const adminIdentifierSchema = z.object({
@@ -404,28 +419,10 @@ export function registerAudienceRoutes(
     );
   });
 
-  app.get("/v1/admin/people", async (c) => {
-    await requireDelegate(c, dependencies);
-    const parsed = adminPersonListSchema.safeParse(c.req.query());
-    if (!parsed.success) return c.json({ error: "invalid_request" }, 400);
-    try {
-      const result = await listPeople(
-        c.env.APP_DB,
-        c.env.IDP_ISSUER,
-        parsed.data,
-      );
-      return c.json({
-        people: result.people.map(personSummary),
-        totalCount: result.totalCount,
-        nextCursor: result.nextCursor,
-      }, 200, { "Cache-Control": "no-store" });
-    } catch (error) {
-      if (error instanceof PersonNotFoundError) {
-        return c.json({ error: "invalid_cursor" }, 400);
-      }
-      throw error;
-    }
-  });
+  app.get(
+    "/v1/admin/people",
+    (c) => listAdminPeople(c, dependencies),
+  );
 
   app.post("/v1/admin/people", async (c) => {
     await requireDelegate(c, dependencies);
@@ -676,6 +673,42 @@ export function registerAudienceRoutes(
       throw error;
     }
   });
+}
+
+async function listAdminPeople(
+  c: AudienceContext,
+  dependencies: AudienceDependencies,
+): Promise<Response> {
+  await requireDelegate(c, dependencies);
+  const parsed = adminPersonListSchema.safeParse(c.req.query());
+  if (!parsed.success) return c.json({ error: "invalid_request" }, 400);
+  try {
+    const { include, ...lookup } = parsed.data;
+    const result = await listPeople(
+      c.env.APP_DB,
+      c.env.IDP_ISSUER,
+      {
+        ...lookup,
+        tenantId: requiredTenantId(c.env),
+        includeEmails: include === "emails",
+      },
+    );
+    return c.json({
+      people: result.people.map((person) => ({
+        ...personSummary(person),
+        ...(person.emails !== undefined
+          ? { emails: person.emails.map(emailResponse) }
+          : {}),
+      })),
+      totalCount: result.totalCount,
+      nextCursor: result.nextCursor,
+    }, 200, { "Cache-Control": "no-store" });
+  } catch (error) {
+    if (error instanceof PersonNotFoundError) {
+      return c.json({ error: "invalid_cursor" }, 400);
+    }
+    throw error;
+  }
 }
 
 export async function flushPersonEmailOutbox(

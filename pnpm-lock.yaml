@@ -34,8 +34,8 @@ catalogs:
       specifier: 10.17.0
       version: 10.17.0
     hono:
-      specifier: 4.13.23
-      version: 4.13.23
+      specifier: 4.13.26
+      version: 4.13.26
     jose:
       specifier: 6.3.1
       version: 6.3.1
@@ -152,7 +152,7 @@ importers:
         version: 1.7.30(vitest@5.1.2)
       hono:
         specifier: 'catalog:'
-        version: 4.13.23
+        version: 4.13.26
       kysely:
         specifier: ^0.29.0
         version: 0.29.9
@@ -216,7 +216,7 @@ importers:
         version: 1.7.30(vitest@5.1.2)
       hono:
         specifier: 'catalog:'
-        version: 4.13.23
+        version: 4.13.26
       zod:
         specifier: 'catalog:'
         version: 4.6.7
@@ -1927,8 +1927,8 @@ packages:
     resolution: {integrity: sha512-T2UbfbBEF32wiepXIsMlTW9+dDYC6wMh/t/vYA4tuOMKqWz/n3vr1NFSxQiyP+zk2mXsoMA/i/7qV6LKut1t1A==}
     engines: {node: '>= 0.4'}
 
-  hono@4.13.23:
-    resolution: {integrity: sha512-OS90dj7dcsftEEWCOef8jRbnHE5lbrOq0hNRqjSyPsOnaGZvvfof1KS05hQNb4kUOCfDq1mG3PmHoX37DMnHQg==}
+  hono@4.13.26:
+    resolution: {integrity: sha512-VHFrQfA69ha3J0bpxZ0P0GgoKVv6vMH6kmhYC5jmWfRrDt3z5GspR7UrCSyDAc63reI9VvsfdWvPUXjzNU3xYQ==}
     engines: {node: '>=16.9.0'}
 
   hookified@1.15.1:
@@ -4180,7 +4180,7 @@ snapshots:
     dependencies:
       function-bind: 1.1.2
 
-  hono@4.13.23: {}
+  hono@4.13.26: {}
 
   hookified@1.15.1: {}
 

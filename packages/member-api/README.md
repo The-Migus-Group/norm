@@ -39,7 +39,7 @@ D1 database. It is separate from the Norm IdP identity database.
 | `GET /v1/admin/sessions` | Delegate/tenant admin | cursor-paginated application sessions |
 | `DELETE /v1/admin/sessions/:id` | Delegate/tenant admin | revoke an application session |
 | `PATCH /v1/admin/session-policy` | Tenant admin | update browser session limits |
-| `GET/POST /v1/admin/people` | Delegate/tenant admin | query or create canonical people |
+| `GET/POST /v1/admin/people` | Delegate/tenant admin | filter people, optionally batch-expand emails, or create canonical people |
 | `GET /v1/admin/people/:id` | Delegate/tenant admin | read a person's emails, identifiers, relations, memberships, and payments |
 | `POST /v1/admin/people/:id/identifiers` | Delegate/tenant admin | map an external identifier such as a Stripe customer |
 | `POST /v1/admin/people/:id/relationships` | Delegate/tenant admin | relate a person to an entity |
@@ -193,6 +193,37 @@ Mutations return the saved entity with its version and optionally accept
 `If-Match: W/"<version>"`; a stale write returns
 `412 precondition_failed`. `DELETE` archives an entity by default. Only a
 tenant administrator can add `?purge=true`.
+
+## Person collection queries
+
+`GET /v1/admin/people` composes bounded collection primitives without exposing
+arbitrary SQL:
+
+- person filters select a page by status, search text, exact email, or exact
+  external identifier;
+- relationship filters combine `relationType`, `relationStatus`,
+  `entityCollection`, and `entityId` on the same current relationship row;
+- `emailStatus` selects people with a matching email state;
+- `include=emails` batch-expands the current page's email collection;
+- `cursor` and `limit` provide the existing keyset pagination primitive.
+
+When an email expansion is present, `emailStatus` also restricts the expanded
+addresses. The API runs one page query and one email query, rather than loading
+each person's aggregate independently. Results remain tenant-scoped, uncached,
+and available only to active delegate or tenant administrators.
+
+For a verified newsletter mailing list, filter one collection/entity tuple,
+select active relationships and people, require verified emails, and expand:
+
+```text
+GET /v1/admin/people?relationType=newsletter_subscriber
+  &relationStatus=active&entityCollection=newsletters&entityId=weekly
+  &personStatus=active&emailStatus=verified&include=emails&limit=200
+```
+
+The query options are additive and require no migration. Deploy the API before
+the SDK that uses them. For rollback, restore the SDK behavior first, then roll
+back the API; no persisted data changes need to be reversed.
 
 ## Session and account policy
 
