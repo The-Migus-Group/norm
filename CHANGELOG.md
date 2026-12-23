@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.15.0](https://github.com/The-Migus-Group/norm/compare/v0.14.1...v0.15.0) (2026-12-23)
+
+
+### Features
+
+* add composable person collection exports ([4855093](https://github.com/The-Migus-Group/norm/commit/48550931d0e77165f67d58702a72df2f982498ac))
+
 ## [0.14.1](https://github.com/The-Migus-Group/norm/compare/v0.14.0...v0.14.1) (2026-12-22)
 
 
