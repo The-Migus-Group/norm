@@ -78,19 +78,28 @@ export interface PersonRelationshipInput {
 }
 
 export interface PersonPage {
-  people: PersonRecord[];
+  people: PersonListRecord[];
   nextCursor: string | null;
   totalCount: number;
 }
 
+export interface PersonListRecord extends PersonRecord {
+  emails?: PersonEmailRecord[];
+}
+
 export interface PersonLookup {
+  tenantId: string;
   q?: string;
   email?: string;
   identifier?: string;
   namespace?: string;
   relationType?: string;
+  relationStatus?: string;
   entityCollection?: string;
   entityId?: string;
+  personStatus?: Exclude<PersonStatus, "merged">;
+  emailStatus?: PersonEmailStatus;
+  includeEmails?: boolean;
   limit: number;
   cursor?: string;
 }
@@ -391,70 +400,20 @@ export async function listPeople(
   issuer: string,
   lookup: PersonLookup,
 ): Promise<PersonPage> {
-  const filters = ["p.issuer = ?", "p.status != 'merged'"];
-  const values: Array<string | number> = [issuer];
-  if (lookup.q) {
-    filters.push(
-      "(p.displayName LIKE ? ESCAPE '\\' OR EXISTS (" +
-        "SELECT 1 FROM person_email e WHERE e.issuer = p.issuer " +
-        "AND e.personId = p.id AND e.email LIKE ? ESCAPE '\\'))",
-    );
-    const query = `%${escapeLike(lookup.q)}%`;
-    values.push(query, query);
-  }
-  if (lookup.email) {
-    filters.push(
-      "EXISTS (SELECT 1 FROM person_email e WHERE e.issuer = p.issuer " +
-        "AND e.personId = p.id AND e.email = ?)",
-    );
-    values.push(normalizePersonEmail(lookup.email));
-  }
-  if (lookup.identifier) {
-    filters.push(
-      "EXISTS (SELECT 1 FROM person_identifier i WHERE i.issuer = p.issuer " +
-        "AND i.personId = p.id AND i.externalId = ?)",
-    );
-    values.push(lookup.identifier);
-  }
-  if (lookup.namespace) {
-    filters.push(
-      "EXISTS (SELECT 1 FROM person_identifier i WHERE i.issuer = p.issuer " +
-        "AND i.personId = p.id AND i.namespace = ?)",
-    );
-    values.push(lookup.namespace);
-  }
-  if (lookup.relationType) {
-    filters.push(
-      "EXISTS (SELECT 1 FROM person_relationship r WHERE r.issuer = p.issuer " +
-        "AND r.personId = p.id AND r.relationType = ?)",
-    );
-    values.push(lookup.relationType);
-  }
-  if (lookup.entityCollection && lookup.entityId) {
-    filters.push(
-      "EXISTS (SELECT 1 FROM person_relationship r WHERE r.issuer = p.issuer " +
-        "AND r.personId = p.id AND r.entityCollection = ? AND r.entityId = ?)",
-    );
-    values.push(lookup.entityCollection, lookup.entityId);
-  }
+  const { filters, values } = personListFilterState(issuer, lookup);
+  const countFilters = [...filters];
+  const countValues = [...values];
   const cursor = lookup.cursor ? decodePersonCursor(lookup.cursor) : null;
   if (lookup.cursor && !cursor) throw new PersonNotFoundError();
   if (cursor) {
     filters.push("(p.updatedAt < ? OR (p.updatedAt = ? AND p.id < ?))");
     values.push(cursor.updatedAt, cursor.updatedAt, cursor.id);
   }
-  const countValues = [...values];
   const count = await database.prepare(
     `SELECT COUNT(*) AS count
      FROM person p
-     WHERE ${filters.filter((filter) => !filter.startsWith("(p.updatedAt <"))
-       .join(" AND ")}`,
-  ).bind(
-    ...countValues.slice(
-      0,
-      countValues.length - (cursor ? 3 : 0),
-    ),
-  ).first<{ count: number }>();
+     WHERE ${countFilters.join(" AND ")}`,
+  ).bind(...countValues).first<{ count: number }>();
   const page = await database.prepare(
     `SELECT id, issuer, tenantId, displayName, status, mergedIntoId,
        attributesJson, source, createdAt, updatedAt, erasedAt
@@ -464,14 +423,175 @@ export async function listPeople(
      LIMIT ?`,
   ).bind(...values, lookup.limit + 1).all<PersonRecord>();
   const people = page.results.slice(0, lookup.limit);
+  const expandedPeople = lookup.includeEmails
+    ? await includePersonEmails(
+        database,
+        issuer,
+        people,
+        lookup.emailStatus,
+      )
+    : people;
   const last = people.at(-1);
   return {
-    people,
+    people: expandedPeople,
     totalCount: count?.count ?? 0,
     nextCursor: page.results.length > lookup.limit && last
       ? encodePersonCursor(last.id, last.updatedAt)
       : null,
   };
+}
+
+interface PersonFilterState {
+  filters: string[];
+  values: Array<string | number>;
+}
+
+function personListFilterState(
+  issuer: string,
+  lookup: PersonLookup,
+): PersonFilterState {
+  const state = {
+    filters: [
+      "p.issuer = ?",
+      "p.tenantId = ?",
+      "p.status != 'merged'",
+    ],
+    values: [issuer, lookup.tenantId],
+  } satisfies PersonFilterState;
+  appendPersonSearchFilter(state, lookup.q);
+  appendPersonEmailFilter(state, lookup);
+  appendPersonIdentifierFilter(state, lookup);
+  appendPersonRelationshipFilter(state, lookup);
+  if (lookup.personStatus) {
+    state.filters.push("p.status = ?");
+    state.values.push(lookup.personStatus);
+  }
+  return state;
+}
+
+function appendPersonSearchFilter(
+  state: PersonFilterState,
+  query: string | undefined,
+): void {
+  if (!query) return;
+  state.filters.push(
+    "(p.displayName LIKE ? ESCAPE '\\' OR EXISTS (" +
+      "SELECT 1 FROM person_email e WHERE e.issuer = p.issuer " +
+      "AND e.personId = p.id AND e.email LIKE ? ESCAPE '\\'))",
+  );
+  const escaped = `%${escapeLike(query)}%`;
+  state.values.push(escaped, escaped);
+}
+
+function appendPersonEmailFilter(
+  state: PersonFilterState,
+  lookup: PersonLookup,
+): void {
+  if (!lookup.email && !lookup.emailStatus) return;
+  const filters = ["e.issuer = p.issuer", "e.personId = p.id"];
+  const values: Array<string> = [];
+  if (lookup.email) {
+    filters.push("e.email = ?");
+    values.push(normalizePersonEmail(lookup.email));
+  }
+  if (lookup.emailStatus) {
+    filters.push("e.status = ?");
+    values.push(lookup.emailStatus);
+  }
+  state.filters.push(
+    `EXISTS (SELECT 1 FROM person_email e
+     WHERE ${filters.join(" AND ")})`,
+  );
+  state.values.push(...values);
+}
+
+function appendPersonIdentifierFilter(
+  state: PersonFilterState,
+  lookup: PersonLookup,
+): void {
+  if (!lookup.identifier && !lookup.namespace) return;
+  const filters = ["i.issuer = p.issuer", "i.personId = p.id"];
+  const values: Array<string> = [];
+  if (lookup.identifier) {
+    filters.push("i.externalId = ?");
+    values.push(lookup.identifier);
+  }
+  if (lookup.namespace) {
+    filters.push("i.namespace = ?");
+    values.push(lookup.namespace);
+  }
+  state.filters.push(
+    `EXISTS (SELECT 1 FROM person_identifier i
+     WHERE ${filters.join(" AND ")})`,
+  );
+  state.values.push(...values);
+}
+
+function appendPersonRelationshipFilter(
+  state: PersonFilterState,
+  lookup: PersonLookup,
+): void {
+  if (
+    !lookup.relationType &&
+    !lookup.relationStatus &&
+    !lookup.entityCollection
+  ) {
+    return;
+  }
+  const filters = [
+    "r.issuer = p.issuer",
+    "r.personId = p.id",
+    "r.supersededById IS NULL",
+  ];
+  const values: Array<string> = [];
+  if (lookup.relationType) {
+    filters.push("r.relationType = ?");
+    values.push(lookup.relationType);
+  }
+  if (lookup.relationStatus) {
+    filters.push("r.status = ?");
+    values.push(lookup.relationStatus);
+  }
+  if (lookup.entityCollection && lookup.entityId) {
+    filters.push("r.entityCollection = ?", "r.entityId = ?");
+    values.push(lookup.entityCollection, lookup.entityId);
+  }
+  state.filters.push(
+    `EXISTS (SELECT 1 FROM person_relationship r
+     WHERE ${filters.join(" AND ")})`,
+  );
+  state.values.push(...values);
+}
+
+async function includePersonEmails(
+  database: D1Database,
+  issuer: string,
+  people: PersonRecord[],
+  status?: PersonEmailStatus,
+): Promise<PersonListRecord[]> {
+  if (people.length === 0) return people;
+  const placeholders = people.map(() => "?").join(", ");
+  const values = [issuer, ...people.map((person) => person.id)];
+  if (status) values.push(status);
+  const result = await database.prepare(
+    `SELECT id, personId, email, emailDigest, status, verifiedAt, source,
+       createdAt, updatedAt
+     FROM person_email
+     WHERE issuer = ? AND personId IN (${placeholders})
+       ${status ? "AND status = ?" : ""}
+     ORDER BY personId, CASE status WHEN 'verified' THEN 0 ELSE 1 END,
+       createdAt, id`,
+  ).bind(...values).all<PersonEmailRecord>();
+  const emailsByPerson = new Map<string, PersonEmailRecord[]>();
+  for (const email of result.results) {
+    const emails = emailsByPerson.get(email.personId) ?? [];
+    emails.push(email);
+    emailsByPerson.set(email.personId, emails);
+  }
+  return people.map((person) => ({
+    ...person,
+    emails: emailsByPerson.get(person.id) ?? [],
+  }));
 }
 
 export async function createPerson(

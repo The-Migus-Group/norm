@@ -154,6 +154,32 @@ await relationships.registerForEvent(eventId, {
   attendeeCount: 2,
   turnstileToken,
 });
+
+const mailingList = await relationships.adminVerifiedEmails({
+  relationType: "newsletter_subscriber",
+  relationStatus: "active",
+  entityCollection: "newsletters",
+  entityId: "weekly",
+});
+```
+
+`adminVerifiedEmails()` follows every person-page cursor, expands emails in the
+same admin list request, keeps active people and verified addresses, and
+deduplicates addresses before returning them. For other transformations,
+`adminList()` accepts the same relationship, person-state, and email-state
+filters, while `adminListPages()` exposes the same bounded page primitive as an
+async iterator:
+
+```ts
+for await (const page of relationships.adminListPages({
+  relationType: "event_attendee",
+  relationStatus: "registered",
+  entityCollection: "events",
+  entityId: eventId,
+  include: "emails",
+})) {
+  // Project or transform this page without issuing per-person aggregate reads.
+}
 ```
 
 Create the client stack with an explicit API resource:
