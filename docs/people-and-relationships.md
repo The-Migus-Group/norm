@@ -429,6 +429,19 @@ fresh confirmation. Existing proof of inbox control is not treated as new
 consent. Requesting a list that is already `active` is idempotent and does not
 create another relationship or send a duplicate action.
 
+An authenticated identity has the same list-specific lifecycle without
+Turnstile: it can read its state, request a pending relationship, resend the
+private confirmation, or withdraw immediately. Those operations do not
+require active membership, so a pending applicant or a lapsed member keeps
+control of newsletter consent.
+
+A membership application's optional `newsletterRequested: true` is only a
+request for this same pending relationship. Approval never consumes the action
+or changes the relationship to `active`; only the signed email confirmation
+does. The account-level `member_profile.newsletter` Boolean is a read-only
+projection of any active newsletter relationship, not an input or consent
+registry.
+
 ### Newsletter unsubscribe
 
 Unsubscribe deliberately uses the same proof pattern:

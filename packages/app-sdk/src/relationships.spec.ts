@@ -9,6 +9,7 @@ interface MockApiClient extends ApiClient {
   get: Mock;
   post: Mock;
   patch: Mock;
+  delete: Mock;
 }
 
 function mockApi(): MockApiClient {
@@ -16,6 +17,7 @@ function mockApi(): MockApiClient {
     get: vi.fn(),
     post: vi.fn(),
     patch: vi.fn(),
+    delete: vi.fn(),
   } as unknown as MockApiClient;
 }
 
@@ -99,6 +101,58 @@ describe("RelationshipsClient", () => {
     expect(api.patch).toHaveBeenLastCalledWith(
       "/v1/admin/payments/payment-1",
       { personId: "person-1" },
+    );
+  });
+
+  it("types authenticated newsletter state and lifecycle operations", async () => {
+    api.get.mockResolvedValue({
+      listId: "weekly",
+      listCollection: "newsletters",
+      relationshipId: null,
+      status: "none",
+      updatedAt: null,
+    });
+    api.post.mockResolvedValue({
+      listId: "weekly",
+      listCollection: "newsletters",
+      relationshipId: "relationship-1",
+      status: "pending",
+      updatedAt: "2026-01-01T00:00:00.000Z",
+    });
+    api.delete.mockResolvedValue({
+      listId: "weekly",
+      listCollection: "newsletters",
+      relationshipId: "relationship-1",
+      status: "unsubscribed",
+      updatedAt: "2026-01-02T00:00:00.000Z",
+    });
+
+    await client.newsletterState("weekly", { listCollection: "newsletters" });
+    expect(api.get).toHaveBeenLastCalledWith(
+      "/v1/newsletter/subscriptions/me/weekly?listCollection=newsletters",
+    );
+
+    await client.requestNewsletterSubscription("weekly", {
+      consentText: "Send me the weekly digest",
+      attributes: { source: "settings" },
+    });
+    expect(api.post).toHaveBeenLastCalledWith(
+      "/v1/newsletter/subscriptions/me/weekly",
+      {
+        consentText: "Send me the weekly digest",
+        attributes: { source: "settings" },
+      },
+    );
+
+    await client.resendNewsletterConfirmation("weekly");
+    expect(api.post).toHaveBeenLastCalledWith(
+      "/v1/newsletter/subscriptions/me/weekly/confirmation",
+      {},
+    );
+
+    await client.withdrawNewsletterSubscription("weekly");
+    expect(api.delete).toHaveBeenLastCalledWith(
+      "/v1/newsletter/subscriptions/me/weekly",
     );
   });
 

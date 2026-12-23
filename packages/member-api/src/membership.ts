@@ -214,7 +214,6 @@ const PROFILE_TEXT_FIELDS = [
 
 const PROFILE_FLAG_FIELDS = [
   "jobBoardEmail",
-  "newsletter",
   "directoryListing",
   "globalPrivacyControl",
   "doNotSellOrShare",
@@ -228,13 +227,74 @@ export async function findMemberProfile(
 ): Promise<MemberProfileRecord | null> {
   return database.prepare(
     `SELECT issuer, subject, preferredName, country, employer, primaryAffiliation,
-      state, affiliationsJson, jobBoardEmail, newsletter, directoryListing,
+      state, affiliationsJson, jobBoardEmail,
+      CASE WHEN EXISTS (
+        SELECT 1
+        FROM person_identifier identifier
+        JOIN person_relationship relationship
+          ON relationship.issuer = identifier.issuer
+         AND relationship.personId = identifier.personId
+        WHERE identifier.issuer = member_profile.issuer
+          AND identifier.namespace = 'idp'
+          AND identifier.externalId = member_profile.subject
+          AND identifier.status = 'active'
+          AND relationship.relationType = 'newsletter_subscriber'
+          AND relationship.status = 'active'
+          AND relationship.supersededById IS NULL
+      ) THEN 1 ELSE 0 END AS newsletter,
+      directoryListing,
       jobTitle, city, bio, globalPrivacyControl, doNotSellOrShare, marketingConsent,
       deletionRequestedAt,
       createdAt, updatedAt
      FROM member_profile
      WHERE issuer = ? AND subject = ?`,
   ).bind(issuer, identity.sub).first<MemberProfileRecord>();
+}
+
+export async function hasActiveNewsletterSubscription(
+  database: D1Database,
+  issuer: string,
+  identity: VerifiedIdentity,
+): Promise<boolean> {
+  const row = await database.prepare(
+    `SELECT 1 AS found
+     FROM person_identifier identifier
+     JOIN person_relationship relationship
+       ON relationship.issuer = identifier.issuer
+      AND relationship.personId = identifier.personId
+     WHERE identifier.issuer = ? AND identifier.namespace = 'idp'
+       AND identifier.externalId = ? AND identifier.status = 'active'
+       AND relationship.relationType = 'newsletter_subscriber'
+       AND relationship.status = 'active'
+       AND relationship.supersededById IS NULL
+     LIMIT 1`,
+  ).bind(issuer, identity.sub).first<{ found: number }>();
+  return row !== null;
+}
+
+function newsletterProjectionStatement(
+  database: D1Database,
+  issuer: string,
+  subject: string,
+): D1PreparedStatement {
+  return database.prepare(
+    `UPDATE member_profile
+     SET newsletter = CASE WHEN EXISTS (
+       SELECT 1
+       FROM person_identifier identifier
+       JOIN person_relationship relationship
+         ON relationship.issuer = identifier.issuer
+        AND relationship.personId = identifier.personId
+       WHERE identifier.issuer = member_profile.issuer
+         AND identifier.namespace = 'idp'
+         AND identifier.externalId = member_profile.subject
+         AND identifier.status = 'active'
+         AND relationship.relationType = 'newsletter_subscriber'
+         AND relationship.status = 'active'
+         AND relationship.supersededById IS NULL
+     ) THEN 1 ELSE 0 END
+     WHERE issuer = ? AND subject = ?`,
+  ).bind(issuer, subject);
 }
 
 export async function upsertMemberProfile(
@@ -246,7 +306,8 @@ export async function upsertMemberProfile(
   const now = new Date().toISOString();
   const existing = await findMemberProfile(database, issuer, identity);
   const has = (field: string) => Object.hasOwn(payload, field);
-  await database.prepare(
+  await database.batch([
+    database.prepare(
     `INSERT INTO member_profile (
        issuer, subject, ${PROFILE_TEXT_FIELDS.join(", ")}, affiliationsJson,
        ${PROFILE_FLAG_FIELDS.join(", ")}, createdAt, updatedAt
@@ -257,31 +318,33 @@ export async function upsertMemberProfile(
        affiliationsJson = excluded.affiliationsJson,
        ${PROFILE_FLAG_FIELDS.map((field) => `${field} = excluded.${field}`).join(",\n       ")},
        updatedAt = excluded.updatedAt`,
-  ).bind(
-    issuer,
-    identity.sub,
-    // An omitted field keeps its stored value; a present value replaces it.
-    ...PROFILE_TEXT_FIELDS.map((field) =>
-      has(field)
-        ? typeof payload[field] === "string" ? payload[field] as string : null
-        : existing?.[field] ?? null
+    ).bind(
+      issuer,
+      identity.sub,
+      // An omitted field keeps its stored value; a present value replaces it.
+      ...PROFILE_TEXT_FIELDS.map((field) =>
+        has(field)
+          ? typeof payload[field] === "string" ? payload[field] as string : null
+          : existing?.[field] ?? null
+      ),
+      JSON.stringify(
+        has("affiliations") && Array.isArray(payload.affiliations)
+          ? payload.affiliations
+          : existing
+            ? JSON.parse(existing.affiliationsJson) as string[]
+            : [],
+      ),
+      // A flag is stored only for an explicit boolean true. An omitted field
+      // keeps its stored value, and a missing profile row can never turn a
+      // preference or a consent on.
+      ...PROFILE_FLAG_FIELDS.map((field) =>
+        (has(field) ? payload[field] === true : existing?.[field] === 1) ? 1 : 0
+      ),
+      now,
+      now,
     ),
-    JSON.stringify(
-      has("affiliations") && Array.isArray(payload.affiliations)
-        ? payload.affiliations
-        : existing
-          ? JSON.parse(existing.affiliationsJson) as string[]
-          : [],
-    ),
-    // A flag is stored only for an explicit boolean true. An omitted field
-    // keeps its stored value, and a missing profile row can never turn a
-    // preference or a consent on.
-    ...PROFILE_FLAG_FIELDS.map((field) =>
-      (has(field) ? payload[field] === true : existing?.[field] === 1) ? 1 : 0
-    ),
-    now,
-    now,
-  ).run();
+    newsletterProjectionStatement(database, issuer, identity.sub),
+  ]);
   return findMemberProfile(database, issuer, identity);
 }
 
@@ -310,26 +373,25 @@ export async function updateMemberProfileFields(
   const now = new Date().toISOString();
   const columns = PROFILE_COLUMNS.filter((column) => update[column] !== undefined);
   if (columns.length === 0) return findMemberProfileBySubject(database, issuer, subject);
-  const sets = columns.map((column) => `${column} = ?`).join(", ");
   const values = columns.map((column) => update[column] ?? null);
-  const changed = await database.prepare(
-    `UPDATE member_profile SET ${sets}, updatedAt = ?
-     WHERE issuer = ? AND subject = ?`,
-  ).bind(...values, now, issuer, subject).run();
-  if (changed.meta.changes === 0) {
-    await database.prepare(
+  await database.batch([
+    database.prepare(
       `INSERT INTO member_profile (
          issuer, subject, ${columns.join(", ")}, createdAt, updatedAt
        ) VALUES (${["issuer", "subject", ...columns, "createdAt", "updatedAt"]
-         .map(() => "?").join(", ")})`,
+         .map(() => "?").join(", ")})
+       ON CONFLICT(issuer, subject) DO UPDATE SET
+         ${columns.map((column) => `${column} = excluded.${column}`).join(", ")},
+         updatedAt = excluded.updatedAt`,
     ).bind(
       issuer,
       subject,
       ...values,
       now,
       now,
-    ).run();
-  }
+    ),
+    newsletterProjectionStatement(database, issuer, subject),
+  ]);
   return findMemberProfileBySubject(database, issuer, subject);
 }
 
@@ -340,7 +402,21 @@ async function findMemberProfileBySubject(
 ): Promise<MemberProfileRecord | null> {
   return database.prepare(
     `SELECT issuer, subject, preferredName, country, state, employer,
-      primaryAffiliation, affiliationsJson, jobBoardEmail, newsletter,
+      primaryAffiliation, affiliationsJson, jobBoardEmail,
+      CASE WHEN EXISTS (
+        SELECT 1
+        FROM person_identifier identifier
+        JOIN person_relationship relationship
+          ON relationship.issuer = identifier.issuer
+         AND relationship.personId = identifier.personId
+        WHERE identifier.issuer = member_profile.issuer
+          AND identifier.namespace = 'idp'
+          AND identifier.externalId = member_profile.subject
+          AND identifier.status = 'active'
+          AND relationship.relationType = 'newsletter_subscriber'
+          AND relationship.status = 'active'
+          AND relationship.supersededById IS NULL
+      ) THEN 1 ELSE 0 END AS newsletter,
       directoryListing, jobTitle, city, bio, globalPrivacyControl, doNotSellOrShare,
       marketingConsent, deletionRequestedAt,
       createdAt, updatedAt
@@ -355,32 +431,35 @@ export async function requestAccountDeletion(
   identity: VerifiedIdentity,
 ): Promise<void> {
   const now = new Date().toISOString();
-  await database.prepare(
-    `INSERT INTO member_profile (
-       issuer, subject, affiliationsJson,
-       jobBoardEmail, newsletter, deletionRequestedAt, createdAt, updatedAt
-     ) VALUES (?, ?, '[]', 0, 0, ?, ?, ?)
-     ON CONFLICT(issuer, subject) DO UPDATE SET
-       deletionRequestedAt = excluded.deletionRequestedAt,
-       updatedAt = excluded.updatedAt`,
-  ).bind(
-    issuer,
-    identity.sub,
-    now,
-    now,
-    now,
-  ).run();
-  await database.prepare(
-    `INSERT INTO admin_audit (
-       id, issuer, actorSubject, action, targetSubject, detailsJson, createdAt
-     ) VALUES (?, ?, ?, 'account_deletion_requested', ?, '{}', ?)`,
-  ).bind(
-    crypto.randomUUID(),
-    issuer,
-    identity.sub,
-    identity.sub,
-    now,
-  ).run();
+  await database.batch([
+    database.prepare(
+      `INSERT INTO member_profile (
+         issuer, subject, affiliationsJson,
+         jobBoardEmail, deletionRequestedAt, createdAt, updatedAt
+       ) VALUES (?, ?, '[]', 0, ?, ?, ?)
+       ON CONFLICT(issuer, subject) DO UPDATE SET
+         deletionRequestedAt = excluded.deletionRequestedAt,
+         updatedAt = excluded.updatedAt`,
+    ).bind(
+      issuer,
+      identity.sub,
+      now,
+      now,
+      now,
+    ),
+    newsletterProjectionStatement(database, issuer, identity.sub),
+    database.prepare(
+      `INSERT INTO admin_audit (
+         id, issuer, actorSubject, action, targetSubject, detailsJson, createdAt
+       ) VALUES (?, ?, ?, 'account_deletion_requested', ?, '{}', ?)`,
+    ).bind(
+      crypto.randomUUID(),
+      issuer,
+      identity.sub,
+      identity.sub,
+      now,
+    ),
+  ]);
 }
 
 function parseRoles(value: string): string[] {

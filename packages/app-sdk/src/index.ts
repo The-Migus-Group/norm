@@ -55,9 +55,12 @@ export {
 } from "./entities.js";
 export {
   RelationshipsClient,
+  type AuthenticatedNewsletterRequest,
+  type AuthenticatedNewsletterSubscription,
   type EntityReference,
   type EventRegistration,
   type NewsletterSubscription,
+  type NewsletterSubscriptionStatus,
   type NewsletterUnsubscribe,
   type PaymentListOptions,
   type PaymentReconciliation,

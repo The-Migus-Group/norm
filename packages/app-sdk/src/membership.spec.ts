@@ -44,7 +44,7 @@ describe("MembershipClient", () => {
       primaryAffiliation: "x",
       affiliations: ["x"],
       jobBoardEmail: false,
-      newsletter: false,
+      newsletterRequested: false,
       directoryListing: false,
       termsAccepted: true,
       privacyAccepted: true,
@@ -104,14 +104,19 @@ describe("MembershipClient", () => {
       email: "member@example.com",
       country: "CA",
       jobBoardEmail: false,
-      newsletter: false,
+      newsletterRequested: true,
+      newsletterListId: "weekly",
       directoryListing: true,
       termsAccepted: true,
       privacyAccepted: true,
     });
     expect(api.post).toHaveBeenLastCalledWith(
       "/v1/membership/applications",
-      expect.objectContaining({ directoryListing: true }),
+      expect.objectContaining({
+        directoryListing: true,
+        newsletterRequested: true,
+        newsletterListId: "weekly",
+      }),
     );
   });
 

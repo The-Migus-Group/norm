@@ -794,7 +794,6 @@ export async function createOrUpdateRelationship(
       issuer,
       existing.personId,
       existing.relationType,
-      input.status,
     );
     return requireRelationship(database, issuer, existing.id);
   }
@@ -836,7 +835,6 @@ export async function createOrUpdateRelationship(
     issuer,
     input.personId,
     input.relationType,
-    input.status,
   );
   return requireRelationship(database, issuer, id);
 }
@@ -887,7 +885,6 @@ export async function transitionRelationship(
     issuer,
     relationship.personId,
     relationship.relationType,
-    input.status,
   );
   return requireRelationship(database, issuer, relationshipId);
 }
@@ -1352,13 +1349,21 @@ async function syncMembershipNewsletterPreference(
   issuer: string,
   personId: string,
   relationType: string,
-  status: string,
 ): Promise<void> {
   if (relationType !== "newsletter_subscriber") return;
   const now = new Date().toISOString();
   await database.prepare(
     `UPDATE member_profile
-     SET newsletter = ?, updatedAt = ?
+     SET newsletter = CASE WHEN EXISTS (
+           SELECT 1
+           FROM person_relationship
+           WHERE person_relationship.issuer = member_profile.issuer
+             AND person_relationship.personId = ?
+             AND person_relationship.relationType = 'newsletter_subscriber'
+             AND person_relationship.status = 'active'
+             AND person_relationship.supersededById IS NULL
+         ) THEN 1 ELSE 0 END,
+         updatedAt = ?
      WHERE issuer = ? AND EXISTS (
        SELECT 1
        FROM person_identifier identifier
@@ -1368,7 +1373,7 @@ async function syncMembershipNewsletterPreference(
          AND identifier.externalId = member_profile.subject
          AND identifier.status = 'active'
      )`,
-  ).bind(status === "active" ? 1 : 0, now, issuer, personId).run();
+  ).bind(personId, now, issuer, personId).run();
 }
 
 async function requirePersonEmail(
@@ -1422,10 +1427,17 @@ async function confirmPendingEmailActions(
      FROM person_action a
      JOIN person_email e
        ON e.issuer = a.issuer AND e.id = a.personEmailId
+     LEFT JOIN person_relationship relationship
+       ON relationship.issuer = a.issuer
+      AND relationship.id = a.relationshipId
      WHERE a.issuer = ? AND a.purpose = 'confirm_relationship'
        AND a.consumedAt IS NULL AND a.cancelledAt IS NULL
        AND a.expiresAt > ?
-       AND e.email = ?`,
+      AND e.email = ?
+      AND (
+        relationship.id IS NULL OR
+        relationship.relationType != 'newsletter_subscriber'
+      )`,
   ).bind(issuer, new Date().toISOString(), normalizePersonEmail(email))
     .all<PersonActionRecord>();
   for (const action of actions.results) {
@@ -1452,6 +1464,7 @@ async function consumePersonAction(
   eventAction: string,
 ): Promise<void> {
   const now = new Date().toISOString();
+  const claimId = crypto.randomUUID();
   const targetStatus = action.targetStatus;
   const relationship = action.relationshipId && targetStatus
     ? await requireRelationship(database, issuer, action.relationshipId)
@@ -1469,9 +1482,10 @@ async function consumePersonAction(
   const [consumed] = await database.batch([
     database.prepare(
       `UPDATE person_action
-       SET consumedAt = ?, personId = ?
+       SET consumedAt = ?, personId = ?,
+           payloadJson = json_set(payloadJson, '$.consumptionId', ?)
        WHERE issuer = ? AND id = ? AND consumedAt IS NULL AND cancelledAt IS NULL`,
-    ).bind(now, personId, issuer, action.id),
+    ).bind(now, personId, claimId, issuer, action.id),
     database.prepare(
       `UPDATE person_relationship
        SET personId = ?, status = ?, attributesJson = ?,
@@ -1479,6 +1493,7 @@ async function consumePersonAction(
        WHERE issuer = ? AND id = ? AND EXISTS (
          SELECT 1 FROM person_action
          WHERE issuer = ? AND id = ? AND consumedAt = ?
+           AND json_extract(payloadJson, '$.consumptionId') = ?
        )`,
     ).bind(
       personId,
@@ -1490,6 +1505,7 @@ async function consumePersonAction(
       issuer,
       action.id,
       now,
+      claimId,
     ),
     database.prepare(
       `INSERT INTO person_relationship_event (
@@ -1501,6 +1517,7 @@ async function consumePersonAction(
        WHERE issuer = ? AND id = ? AND EXISTS (
          SELECT 1 FROM person_action
          WHERE issuer = ? AND id = ? AND consumedAt = ?
+           AND json_extract(payloadJson, '$.consumptionId') = ?
        )`,
     ).bind(
       crypto.randomUUID(),
@@ -1513,6 +1530,7 @@ async function consumePersonAction(
       issuer,
       action.id,
       now,
+      claimId,
     ),
   ]);
   if (consumed.meta.changes !== 1) throw new PersonActionInvalidError();
@@ -1521,7 +1539,6 @@ async function consumePersonAction(
     issuer,
     personId,
     relationship.relationType,
-    targetStatus,
   );
 }
 

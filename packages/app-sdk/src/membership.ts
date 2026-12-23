@@ -22,6 +22,7 @@ export interface AccountProfile {
   state: string | null;
   affiliations: string[];
   jobBoardEmail: boolean;
+  /** Derived from active newsletter relationships; not writable through the profile API. */
   newsletter: boolean;
   /** Opt-in consent to appear in the member directory; `false` until the member opts in. */
   directoryListing: boolean;
@@ -68,7 +69,6 @@ export interface AccountUpdate {
   primaryAffiliation?: string | null;
   affiliations?: string[];
   jobBoardEmail?: boolean;
-  newsletter?: boolean;
   /** Grants (`true`) or withdraws (`false`) consent to be listed in the member directory. */
   directoryListing?: boolean;
   jobTitle?: string | null;
@@ -256,7 +256,14 @@ export interface MembershipApplication {
   primaryAffiliation?: string;
   affiliations?: string[];
   jobBoardEmail: boolean;
-  newsletter: boolean;
+  /** Requests confirmation for the application newsletter list; it never grants consent. */
+  newsletterRequested?: boolean;
+  /**
+   * Required when `newsletterRequested` is true and the tenant publishes more
+   * than one newsletter list.
+   */
+  newsletterListId?: string;
+  newsletterListCollection?: string;
   /** Explicit choice to be listed in the member directory once the application is approved. */
   directoryListing: boolean;
   jobTitle?: string;

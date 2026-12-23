@@ -144,6 +144,16 @@ const newsletterUnsubscribeSchema = z.object({
   turnstileToken: value.turnstileToken ?? value["cf-turnstile-response"]!,
 }));
 
+const authenticatedNewsletterInputSchema = z.object({
+  listCollection: audienceSlug.default("newsletters"),
+  consentText: z.string().trim().min(1).max(500).optional(),
+  attributes: attributesSchema,
+}).strict();
+
+const authenticatedNewsletterListSchema = z.object({
+  listCollection: audienceSlug.default("newsletters"),
+}).strict();
+
 const adminPersonCreateSchema = z.object({
   displayName: z.string().trim().min(1).max(200).optional(),
   email: z.string().trim().email().max(254).optional(),
@@ -225,7 +235,113 @@ const adminActionSchema = z.object({
     .default(ACTION_TTL_SECONDS),
 }).strict();
 
+function registerAuthenticatedNewsletterRoutes(
+  app: AudienceApp,
+  dependencies: AudienceDependencies,
+): void {
+  app.get("/v1/newsletter/subscriptions/me/:listId", async (c) => {
+    const parsed = authenticatedNewsletterListSchema.safeParse(c.req.query());
+    const listId = identifierSchema.safeParse(c.req.param("listId"));
+    if (!parsed.success || !listId.success) {
+      return c.json({ error: "invalid_request" }, 400);
+    }
+    try {
+      return c.json(
+        await readAuthenticatedNewsletterState(
+          c,
+          listId.data,
+          parsed.data.listCollection,
+        ),
+        200,
+        { "Cache-Control": "no-store" },
+      );
+    } catch (error) {
+      return authenticatedAudienceError(c, error);
+    }
+  });
+  app.post("/v1/newsletter/subscriptions/me/:listId", async (c) => {
+    const listId = identifierSchema.safeParse(c.req.param("listId"));
+    const parsed = authenticatedNewsletterInputSchema.safeParse(
+      await parseJsonBody(c.req.raw),
+    );
+    if (!listId.success || !parsed.success) {
+      return c.json({ error: "invalid_request" }, 400);
+    }
+    try {
+      const result = await requestAuthenticatedNewsletterConfirmation(
+        c,
+        dependencies,
+        {
+          listId: listId.data,
+          listCollection: parsed.data.listCollection,
+          source: "authenticated_newsletter_request",
+          consentText: parsed.data.consentText,
+          attributes: parsed.data.attributes,
+        },
+      );
+      return c.json(result, result.status === "pending" ? 202 : 200, {
+        "Cache-Control": "no-store",
+      });
+    } catch (error) {
+      return authenticatedAudienceError(c, error);
+    }
+  });
+  app.post(
+    "/v1/newsletter/subscriptions/me/:listId/confirmation",
+    async (c) => {
+      const listId = identifierSchema.safeParse(c.req.param("listId"));
+      const parsed = authenticatedNewsletterListSchema.safeParse(
+        await parseJsonBody(c.req.raw),
+      );
+      if (!listId.success || !parsed.success) {
+        return c.json({ error: "invalid_request" }, 400);
+      }
+      try {
+        const result = await resendAuthenticatedNewsletterConfirmation(
+          c,
+          dependencies,
+          listId.data,
+          parsed.data.listCollection,
+        );
+        return c.json(result, result.status === "pending" ? 202 : 200, {
+          "Cache-Control": "no-store",
+        });
+      } catch (error) {
+        return authenticatedAudienceError(c, error);
+      }
+    },
+  );
+  app.delete("/v1/newsletter/subscriptions/me/:listId", async (c) => {
+    const parsed = authenticatedNewsletterListSchema.safeParse(c.req.query());
+    const listId = identifierSchema.safeParse(c.req.param("listId"));
+    if (!parsed.success || !listId.success) {
+      return c.json({ error: "invalid_request" }, 400);
+    }
+    try {
+      return c.json(
+        await withdrawAuthenticatedNewsletter(
+          c,
+          listId.data,
+          parsed.data.listCollection,
+        ),
+        200,
+        { "Cache-Control": "no-store" },
+      );
+    } catch (error) {
+      return authenticatedAudienceError(c, error);
+    }
+  });
+}
+
 export function registerAudienceRoutes(
+  app: AudienceApp,
+  dependencies: AudienceDependencies = {},
+): void {
+  registerAuthenticatedNewsletterRoutes(app, dependencies);
+  registerAudienceCoreRoutes(app, dependencies);
+}
+
+function registerAudienceCoreRoutes(
   app: AudienceApp,
   dependencies: AudienceDependencies = {},
 ): void {
@@ -884,6 +1000,640 @@ async function requestRelationshipConfirmation(
   await flushPersonEmailOutboxBestEffort(c.env, dependencies, action.id);
 }
 
+export interface AuthenticatedNewsletterState {
+  listId: string;
+  listCollection: string;
+  relationshipId: string | null;
+  status: "none" | "pending" | "active" | "unsubscribed";
+  updatedAt: string | null;
+}
+
+class AuthenticatedNewsletterUnavailableError extends Error {}
+class NewsletterConfirmationNotPendingError extends Error {}
+
+interface AuthenticatedNewsletterRequest {
+  listId: string;
+  listCollection: string;
+  source: string;
+  consentText?: string | undefined;
+  attributes: Record<string, unknown>;
+}
+
+export async function requestAuthenticatedNewsletterConfirmation(
+  c: AudienceContext,
+  dependencies: AudienceDependencies,
+  input: AuthenticatedNewsletterRequest,
+): Promise<AuthenticatedNewsletterState> {
+  requireConfiguredCollection(c.env, input.listCollection);
+  const identity = c.get("identity");
+  if (!identity.email) throw new AuthenticatedNewsletterUnavailableError();
+  const person = await ensurePersonForIdentity(
+    c.env.APP_DB,
+    c.env.IDP_ISSUER,
+    requiredTenantId(c.env),
+    identity,
+  );
+  const email = await findPersonByEmail(
+    c.env.APP_DB,
+    c.env.IDP_ISSUER,
+    identity.email,
+  );
+  if (!email || email.personId !== person.id || email.status !== "verified") {
+    throw new AuthenticatedNewsletterUnavailableError();
+  }
+  let relationship = await readNewsletterRelationship(
+    c.env.APP_DB,
+    c.env.IDP_ISSUER,
+    person.id,
+    input.listCollection,
+    input.listId,
+  );
+  if (relationship?.status === "active") {
+    return newsletterState(relationship);
+  }
+  const now = new Date().toISOString();
+  if (relationship?.status !== "pending") {
+    relationship = await createOrUpdateRelationship(
+      c.env.APP_DB,
+      c.env.IDP_ISSUER,
+      requiredTenantId(c.env),
+      {
+        personId: person.id,
+        relationType: "newsletter_subscriber",
+        entityCollection: input.listCollection,
+        entityId: input.listId,
+        status: "pending",
+        attributes: {
+          ...input.attributes,
+          consent: true,
+          ...(input.consentText
+            ? { consentText: input.consentText }
+            : {}),
+          requestedAt: now,
+        },
+        source: input.source,
+      },
+    );
+  }
+  const action = await issueNewsletterConfirmationIfDue(
+    c,
+    dependencies,
+    relationship,
+    email,
+  );
+  if (action) {
+    await auditAuthenticatedNewsletter(
+      c,
+      action === "resend"
+        ? "newsletter_confirmation_resent"
+        : "newsletter_subscription_requested",
+      relationship,
+      { source: input.source },
+    );
+  }
+  const persisted = await readNewsletterRelationship(
+    c.env.APP_DB,
+    c.env.IDP_ISSUER,
+    relationship.personId,
+    relationship.entityCollection,
+    relationship.entityId,
+  );
+  return persisted
+    ? newsletterState(persisted)
+    : emptyNewsletterState(input.listCollection, input.listId);
+}
+
+async function readAuthenticatedNewsletterState(
+  c: AudienceContext,
+  listId: string,
+  listCollection: string,
+): Promise<AuthenticatedNewsletterState> {
+  requireConfiguredCollection(c.env, listCollection);
+  const person = await ensurePersonForIdentity(
+    c.env.APP_DB,
+    c.env.IDP_ISSUER,
+    requiredTenantId(c.env),
+    c.get("identity"),
+  );
+  const relationship = await readNewsletterRelationship(
+    c.env.APP_DB,
+    c.env.IDP_ISSUER,
+    person.id,
+    listCollection,
+    listId,
+  );
+  return relationship
+    ? newsletterState(relationship)
+    : emptyNewsletterState(listCollection, listId);
+}
+
+async function resendAuthenticatedNewsletterConfirmation(
+  c: AudienceContext,
+  dependencies: AudienceDependencies,
+  listId: string,
+  listCollection: string,
+): Promise<AuthenticatedNewsletterState> {
+  requireConfiguredCollection(c.env, listCollection);
+  const identity = c.get("identity");
+  if (!identity.email) throw new AuthenticatedNewsletterUnavailableError();
+  const person = await ensurePersonForIdentity(
+    c.env.APP_DB,
+    c.env.IDP_ISSUER,
+    requiredTenantId(c.env),
+    identity,
+  );
+  const relationship = await readNewsletterRelationship(
+    c.env.APP_DB,
+    c.env.IDP_ISSUER,
+    person.id,
+    listCollection,
+    listId,
+  );
+  if (relationship?.status !== "pending") {
+    throw new NewsletterConfirmationNotPendingError();
+  }
+  const email = await findPersonByEmail(
+    c.env.APP_DB,
+    c.env.IDP_ISSUER,
+    identity.email,
+  );
+  if (!email || email.personId !== person.id || email.status !== "verified") {
+    throw new AuthenticatedNewsletterUnavailableError();
+  }
+  const action = await issueNewsletterConfirmationIfDue(
+    c,
+    dependencies,
+    relationship,
+    email,
+  );
+  if (action) {
+    await auditAuthenticatedNewsletter(
+      c,
+      "newsletter_confirmation_resent",
+      relationship,
+      {},
+    );
+  }
+  const persisted = await readNewsletterRelationship(
+    c.env.APP_DB,
+    c.env.IDP_ISSUER,
+    relationship.personId,
+    relationship.entityCollection,
+    relationship.entityId,
+  );
+  if (!persisted) {
+    throw new NewsletterConfirmationNotPendingError();
+  }
+  return newsletterState(persisted);
+}
+
+async function withdrawAuthenticatedNewsletter(
+  c: AudienceContext,
+  listId: string,
+  listCollection: string,
+): Promise<AuthenticatedNewsletterState> {
+  requireConfiguredCollection(c.env, listCollection);
+  const person = await ensurePersonForIdentity(
+    c.env.APP_DB,
+    c.env.IDP_ISSUER,
+    requiredTenantId(c.env),
+    c.get("identity"),
+  );
+  const relationship = await readNewsletterRelationship(
+    c.env.APP_DB,
+    c.env.IDP_ISSUER,
+    person.id,
+    listCollection,
+    listId,
+  );
+  if (!relationship) return emptyNewsletterState(listCollection, listId);
+  return newsletterState(
+    await withdrawNewsletterRelationship(c, relationship),
+  );
+}
+
+async function withdrawNewsletterRelationship(
+  c: AudienceContext,
+  initial: PersonRelationshipRecord,
+): Promise<PersonRelationshipRecord> {
+  let relationship = initial;
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    if (relationship.status === "unsubscribed") return relationship;
+    const now = new Date().toISOString();
+    const nextVersion = relationship.version + 1;
+    const [transition] = await c.env.APP_DB.batch([
+      databaseNewsletterWithdrawalStatement(c, relationship, now),
+      databaseActionCancellationStatement(c, relationship, now, nextVersion),
+      databaseOutboxCancellationStatement(c, relationship, now),
+      databaseWithdrawalEventStatement(c, relationship, now, nextVersion),
+      databaseNewsletterProjectionStatement(c, relationship, nextVersion),
+      databaseWithdrawalAuditStatement(c, relationship, now, nextVersion),
+    ]);
+    if (transition.meta.changes === 1) {
+      return {
+        ...relationship,
+        status: "unsubscribed",
+        version: nextVersion,
+        updatedAt: now,
+      };
+    }
+    const refreshed = await readNewsletterRelationship(
+      c.env.APP_DB,
+      c.env.IDP_ISSUER,
+      relationship.personId,
+      relationship.entityCollection,
+      relationship.entityId,
+    );
+    if (!refreshed) throw new PersonNotFoundError();
+    relationship = refreshed;
+  }
+  throw new NewsletterConfirmationNotPendingError();
+}
+
+function databaseNewsletterWithdrawalStatement(
+  c: AudienceContext,
+  relationship: PersonRelationshipRecord,
+  now: string,
+): D1PreparedStatement {
+  return c.env.APP_DB.prepare(
+    `UPDATE person_relationship
+     SET status = 'unsubscribed', version = version + 1, updatedAt = ?
+     WHERE issuer = ? AND id = ? AND version = ?
+       AND status != 'unsubscribed'`,
+  ).bind(now, c.env.IDP_ISSUER, relationship.id, relationship.version);
+}
+
+function databaseActionCancellationStatement(
+  c: AudienceContext,
+  relationship: PersonRelationshipRecord,
+  now: string,
+  nextVersion: number,
+): D1PreparedStatement {
+  return c.env.APP_DB.prepare(
+    `UPDATE person_action
+     SET cancelledAt = ?
+     WHERE issuer = ? AND relationshipId = ?
+       AND purpose = 'confirm_relationship'
+       AND consumedAt IS NULL AND cancelledAt IS NULL
+       AND EXISTS (
+         SELECT 1 FROM person_relationship
+         WHERE issuer = ? AND id = ? AND status = 'unsubscribed'
+           AND version = ?
+       )`,
+  ).bind(
+    now,
+    c.env.IDP_ISSUER,
+    relationship.id,
+    c.env.IDP_ISSUER,
+    relationship.id,
+    nextVersion,
+  );
+}
+
+function databaseOutboxCancellationStatement(
+  c: AudienceContext,
+  relationship: PersonRelationshipRecord,
+  now: string,
+): D1PreparedStatement {
+  return c.env.APP_DB.prepare(
+    `UPDATE person_email_outbox
+     SET state = 'handed_off', lastError = 'superseded',
+         leaseUntil = NULL, updatedAt = ?
+     WHERE issuer = ? AND state IN ('pending', 'sending')
+       AND actionId IN (
+         SELECT id FROM person_action
+         WHERE issuer = ? AND relationshipId = ? AND cancelledAt = ?
+       )`,
+  ).bind(
+    now,
+    c.env.IDP_ISSUER,
+    c.env.IDP_ISSUER,
+    relationship.id,
+    now,
+  );
+}
+
+function databaseWithdrawalEventStatement(
+  c: AudienceContext,
+  relationship: PersonRelationshipRecord,
+  now: string,
+  nextVersion: number,
+): D1PreparedStatement {
+  return c.env.APP_DB.prepare(
+    `INSERT INTO person_relationship_event (
+       id, issuer, relationshipId, actorSubject, action, fromStatus,
+       toStatus, attributesJson, createdAt
+     )
+     SELECT ?, issuer, id, ?, 'authenticated_withdrawal', ?, 'unsubscribed',
+       attributesJson, ?
+     FROM person_relationship
+     WHERE issuer = ? AND id = ? AND status = 'unsubscribed'
+       AND version = ?`,
+  ).bind(
+    crypto.randomUUID(),
+    c.get("identity").sub,
+    relationship.status,
+    now,
+    c.env.IDP_ISSUER,
+    relationship.id,
+    nextVersion,
+  );
+}
+
+function databaseNewsletterProjectionStatement(
+  c: AudienceContext,
+  relationship: PersonRelationshipRecord,
+  nextVersion: number,
+): D1PreparedStatement {
+  return c.env.APP_DB.prepare(
+    `UPDATE member_profile
+     SET newsletter = CASE WHEN EXISTS (
+       SELECT 1
+       FROM person_relationship active
+       WHERE active.issuer = member_profile.issuer
+         AND active.personId = ?
+         AND active.relationType = 'newsletter_subscriber'
+         AND active.status = 'active'
+         AND active.supersededById IS NULL
+     ) THEN 1 ELSE 0 END
+     WHERE issuer = ? AND EXISTS (
+       SELECT 1
+       FROM person_identifier identifier
+       WHERE identifier.issuer = member_profile.issuer
+         AND identifier.personId = ?
+         AND identifier.namespace = 'idp'
+         AND identifier.externalId = member_profile.subject
+         AND identifier.status = 'active'
+     ) AND EXISTS (
+       SELECT 1 FROM person_relationship
+       WHERE issuer = ? AND id = ? AND status = 'unsubscribed'
+         AND version = ?
+     )`,
+  ).bind(
+    relationship.personId,
+    c.env.IDP_ISSUER,
+    relationship.personId,
+    c.env.IDP_ISSUER,
+    relationship.id,
+    nextVersion,
+  );
+}
+
+function databaseWithdrawalAuditStatement(
+  c: AudienceContext,
+  relationship: PersonRelationshipRecord,
+  now: string,
+  nextVersion: number,
+): D1PreparedStatement {
+  return c.env.APP_DB.prepare(
+    `INSERT INTO admin_audit (
+       id, issuer, actorSubject, action, targetSubject, detailsJson, createdAt
+     )
+     SELECT ?, ?, ?, 'newsletter_subscription_withdrawn', ?, ?, ?
+     WHERE EXISTS (
+       SELECT 1 FROM person_relationship
+       WHERE issuer = ? AND id = ? AND status = 'unsubscribed'
+         AND version = ?
+     )`,
+  ).bind(
+    crypto.randomUUID(),
+    c.env.IDP_ISSUER,
+    c.get("identity").sub,
+    c.get("identity").sub,
+    JSON.stringify({
+      relationshipId: relationship.id,
+      listId: relationship.entityId,
+      listCollection: relationship.entityCollection,
+      status: "unsubscribed",
+    }),
+    now,
+    c.env.IDP_ISSUER,
+    relationship.id,
+    nextVersion,
+  );
+}
+
+async function issueNewsletterConfirmationIfDue(
+  c: AudienceContext,
+  dependencies: AudienceDependencies,
+  relationship: PersonRelationshipRecord,
+  email: PersonEmailRecord,
+): Promise<"request" | "resend" | null> {
+  actionSecret(c.env);
+  publicAppOrigin(c.env);
+  const hadPriorAction = await c.env.APP_DB.prepare(
+    `SELECT 1 AS found
+     FROM person_action
+     WHERE issuer = ? AND personEmailId = ? AND relationshipId = ?
+       AND purpose = 'confirm_relationship'
+     LIMIT 1`,
+  ).bind(c.env.IDP_ISSUER, email.id, relationship.id).first<{ found: number }>();
+  const actionId = crypto.randomUUID();
+  const createdAt = new Date().toISOString();
+  const [, , inserted] = await c.env.APP_DB.batch(
+    newsletterConfirmationActionStatements(
+      c,
+      relationship,
+      email,
+      actionId,
+      createdAt,
+    ),
+  );
+  if (inserted.meta.changes !== 1) return null;
+  await flushPersonEmailOutboxBestEffort(
+    c.env,
+    dependencies,
+    actionId,
+  );
+  return hadPriorAction ? "resend" : "request";
+}
+
+function newsletterConfirmationActionStatements(
+  c: AudienceContext,
+  relationship: PersonRelationshipRecord,
+  email: PersonEmailRecord,
+  actionId: string,
+  createdAt: string,
+): D1PreparedStatement[] {
+  const cutoff = new Date(
+    Date.now() - ACTION_RESEND_SECONDS * 1000,
+  ).toISOString();
+  const actionInsert = c.env.APP_DB.prepare(
+    `INSERT INTO person_action (
+       id, issuer, personId, personEmailId, relationshipId, purpose,
+       targetStatus, payloadJson, expiresAt, createdAt
+     )
+     SELECT ?, ?, personId, ?, id, 'confirm_relationship', 'active', '{}', ?, ?
+     FROM person_relationship
+     WHERE issuer = ? AND id = ? AND status = 'pending' AND version = ?
+       AND NOT EXISTS (
+         SELECT 1 FROM person_action
+         WHERE issuer = ? AND relationshipId = ?
+           AND purpose = 'confirm_relationship'
+           AND consumedAt IS NULL AND cancelledAt IS NULL
+           AND createdAt > ?
+       )`,
+  ).bind(
+    actionId,
+    c.env.IDP_ISSUER,
+    email.id,
+    new Date(Date.now() + ACTION_TTL_SECONDS * 1000).toISOString(),
+    createdAt,
+    c.env.IDP_ISSUER,
+    relationship.id,
+    relationship.version,
+    c.env.IDP_ISSUER,
+    relationship.id,
+    cutoff,
+  );
+  return [
+    c.env.APP_DB.prepare(
+      `UPDATE person_action
+       SET cancelledAt = ?
+       WHERE issuer = ? AND relationshipId = ?
+         AND purpose = 'confirm_relationship'
+         AND consumedAt IS NULL AND cancelledAt IS NULL
+         AND createdAt <= ?
+         AND EXISTS (
+           SELECT 1 FROM person_relationship
+           WHERE issuer = ? AND id = ? AND status = 'pending'
+             AND version = ?
+         )`,
+    ).bind(
+      createdAt,
+      c.env.IDP_ISSUER,
+      relationship.id,
+      cutoff,
+      c.env.IDP_ISSUER,
+      relationship.id,
+      relationship.version,
+    ),
+    c.env.APP_DB.prepare(
+      `UPDATE person_email_outbox
+       SET state = 'handed_off', lastError = 'superseded',
+           leaseUntil = NULL, updatedAt = ?
+       WHERE issuer = ? AND state IN ('pending', 'sending')
+         AND actionId IN (
+           SELECT id FROM person_action
+           WHERE issuer = ? AND relationshipId = ? AND cancelledAt = ?
+         )`,
+    ).bind(
+      createdAt,
+      c.env.IDP_ISSUER,
+      c.env.IDP_ISSUER,
+      relationship.id,
+      createdAt,
+    ),
+    actionInsert,
+    c.env.APP_DB.prepare(
+      `INSERT INTO person_email_outbox (
+         id, issuer, actionId, recipientEmail, state, attemptCount,
+         nextAttemptAt, createdAt, updatedAt
+       )
+       SELECT ?, issuer, id, ?, 'pending', 0, ?, ?, ?
+       FROM person_action
+       WHERE issuer = ? AND id = ?`,
+    ).bind(
+      crypto.randomUUID(),
+      email.email,
+      Date.now(),
+      createdAt,
+      createdAt,
+      c.env.IDP_ISSUER,
+      actionId,
+    ),
+  ];
+}
+
+async function readNewsletterRelationship(
+  database: D1Database,
+  issuer: string,
+  personId: string,
+  listCollection: string,
+  listId: string,
+): Promise<PersonRelationshipRecord | null> {
+  return database.prepare(
+    `SELECT id, personId, relationType, entityCollection, entityId, status,
+       attributesJson, source, externalId, startsAt, endsAt, supersededById,
+       version, createdAt, updatedAt
+     FROM person_relationship
+     WHERE issuer = ? AND personId = ? AND relationType = 'newsletter_subscriber'
+       AND entityCollection = ? AND entityId = ?
+       AND supersededById IS NULL`,
+  ).bind(
+    issuer,
+    personId,
+    listCollection,
+    listId,
+  ).first<PersonRelationshipRecord>();
+}
+
+function newsletterState(
+  relationship: PersonRelationshipRecord,
+): AuthenticatedNewsletterState {
+  const status = newsletterStatus(relationship.status);
+  return {
+    listId: relationship.entityId,
+    listCollection: relationship.entityCollection,
+    relationshipId: relationship.id,
+    status,
+    updatedAt: relationship.updatedAt,
+  };
+}
+
+function newsletterStatus(
+  status: string,
+): Exclude<AuthenticatedNewsletterState["status"], "none"> {
+  if (
+    status !== "pending" &&
+    status !== "active" &&
+    status !== "unsubscribed"
+  ) {
+    throw new NewsletterConfirmationNotPendingError();
+  }
+  return status;
+}
+
+function emptyNewsletterState(
+  listCollection: string,
+  listId: string,
+): AuthenticatedNewsletterState {
+  return {
+    listId,
+    listCollection,
+    relationshipId: null,
+    status: "none",
+    updatedAt: null,
+  };
+}
+
+async function auditAuthenticatedNewsletter(
+  c: AudienceContext,
+  action: string,
+  relationship: PersonRelationshipRecord,
+  details: Record<string, unknown>,
+): Promise<void> {
+  await c.env.APP_DB.prepare(
+    `INSERT INTO admin_audit (
+       id, issuer, actorSubject, action, targetSubject, detailsJson, createdAt
+     ) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+  ).bind(
+    crypto.randomUUID(),
+    c.env.IDP_ISSUER,
+    c.get("identity").sub,
+    action,
+    c.get("identity").sub,
+    JSON.stringify({
+      relationshipId: relationship.id,
+      listId: relationship.entityId,
+      listCollection: relationship.entityCollection,
+      status: relationship.status,
+      ...details,
+    }),
+    new Date().toISOString(),
+  ).run();
+}
+
 async function createPersonAction(
   env: AppBindings,
   relationship: PersonRelationshipRecord,
@@ -1263,6 +2013,23 @@ function publicAudienceError(c: AudienceContext, error: unknown): Response {
     });
   }
   throw error;
+}
+
+function authenticatedAudienceError(
+  c: AudienceContext,
+  error: unknown,
+): Response {
+  if (error instanceof AuthenticatedNewsletterUnavailableError) {
+    return c.json({ error: "identity_email_unavailable" }, 403, {
+      "Cache-Control": "no-store",
+    });
+  }
+  if (error instanceof NewsletterConfirmationNotPendingError) {
+    return c.json({ error: "newsletter_confirmation_not_pending" }, 409, {
+      "Cache-Control": "no-store",
+    });
+  }
+  return publicAudienceError(c, error);
 }
 
 async function personResponse(

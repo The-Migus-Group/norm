@@ -12,6 +12,10 @@ D1 database. It is separate from the Norm IdP identity database.
 | `POST /v1/membership/applications` | DPoP OIDC access token | create/update a pending application |
 | `POST /v1/newsletter/subscriptions` | Public + Turnstile | create a pending newsletter relation and send email confirmation |
 | `POST /v1/newsletter/subscriptions/unsubscribe` | Public + Turnstile | send a signed unsubscribe confirmation without revealing list state |
+| `GET /v1/newsletter/subscriptions/me/:listId` | Authenticated identity | read the caller's state for one list |
+| `POST /v1/newsletter/subscriptions/me/:listId` | Authenticated identity | request or reuse a pending relationship and issue a private confirmation |
+| `POST /v1/newsletter/subscriptions/me/:listId/confirmation` | Authenticated identity | resend a pending confirmation, subject to idempotency throttling |
+| `DELETE /v1/newsletter/subscriptions/me/:listId` | Authenticated identity | withdraw from one list and cancel pending confirmation actions |
 | `POST /v1/events/:eventId/registrations` | Public + Turnstile | create a pending event-attendee relation and send email confirmation |
 | `POST /v1/engagement/actions/confirm` | Public signed action | verify an email and confirm its relation |
 | `GET /v1/people/me` | Authenticated DPoP OIDC token | the caller's person, relations, membership history, and payments |
@@ -283,10 +287,30 @@ not by itself stop any message. A signal must be sent for the signed-in member
 only. It is never set by an administrator, taken from a membership
 application, or given a default the member did not state.
 
-Public newsletter consent is authoritative in the
-`newsletter_subscriber` relationship and must not be inferred from
-`marketingConsent`. The legacy `member_profile.newsletter` flag is a
-member-account preference projection, not a public subscriber registry.
+Newsletter consent is authoritative in the list-specific
+`newsletter_subscriber` relationship. The `member_profile.newsletter` field is
+read-only in the API and derived from whether the caller has any active
+newsletter relationship. Client profile writes to that field are rejected.
+
+Membership applications accept the optional `newsletterRequested` intent in
+place of the removed `newsletter` Boolean. A true intent creates or reuses a
+pending relationship and sends a private confirmation. If `newsletterListId`
+is omitted, the tenant must have exactly one published newsletter list.
+Approval only creates or updates membership and profile projections; it never
+turns pending newsletter intent into active consent.
+
+List consent is independent of `marketingConsent`,
+`globalPrivacyControl`, `jobBoardEmail`, and membership status. Authenticated
+pending applicants, active members, and lapsed members can therefore read,
+request, confirm, or withdraw their own list relationships. No provider
+integration is authoritative here; Norm's relationship remains the
+provider-neutral source of truth.
+
+The 0012 migration repairs legacy profile projections from active relationships,
+and 0013 removes application-payload newsletter projection from the approval
+trigger. Roll back an application binary only after restoring a compatible
+profile-only implementation; an older binary that writes or approves the legacy
+Boolean must not be deployed over these migrations.
 
 ## Data export
 
