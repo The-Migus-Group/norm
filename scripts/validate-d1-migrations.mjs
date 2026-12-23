@@ -26,6 +26,10 @@ const APPROVED_TRIGGER_MIGRATIONS = new Map([
     "packages/member-api/migrations/0010_application_approval_member_name.sql",
     "864a0f03f13ad60155da0b3c4acf9c2613c637247e961ef683bdb9e0ef64aafe",
   ],
+  [
+    "packages/member-api/migrations/0013_application_newsletter_intent.sql",
+    "a7b142123cfbb1cf1f67d10160c9ebc2ebdeda278bfc978645c78372fbbf68e5",
+  ],
 ]);
 
 const IMMUTABLE_MIGRATION_HASHES = new Map([

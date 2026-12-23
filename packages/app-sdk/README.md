@@ -126,6 +126,10 @@ from membership authorization:
 
 - `subscribe()` for a Turnstile-protected newsletter opt-in;
 - `unsubscribe()` for a generic, email-confirmed withdrawal;
+- `newsletterState()` for the authenticated caller's state on one list;
+- `requestNewsletterSubscription()` and `resendNewsletterConfirmation()` for
+  authenticated, private confirmation actions;
+- `withdrawNewsletterSubscription()` for an immediate list-specific withdrawal;
 - `registerForEvent()` for a public event registration;
 - `confirmAction()` for the signed email confirmation action;
 - `me()` for the authenticated person's emails, relationships, memberships,
@@ -149,6 +153,12 @@ await relationships.subscribe({
   turnstileToken,
 });
 
+await relationships.requestNewsletterSubscription(listId, {
+  consentText: "Send me the weekly digest",
+});
+const state = await relationships.newsletterState(listId);
+await relationships.withdrawNewsletterSubscription(listId);
+
 await relationships.registerForEvent(eventId, {
   email,
   attendeeCount: 2,
@@ -162,6 +172,11 @@ const mailingList = await relationships.adminVerifiedEmails({
   entityId: "weekly",
 });
 ```
+
+These authenticated newsletter methods use the signed-in identity's verified
+email and do not require active membership. Their confirmation actions remain
+private; the SDK never receives action tokens. `marketingConsent`, GPC,
+`jobBoardEmail`, and membership state do not grant or withdraw list consent.
 
 `adminVerifiedEmails()` follows every person-page cursor, expands emails in the
 same admin list request, keeps active people and verified addresses, and

@@ -44,6 +44,9 @@ describe("membership persistence", () => {
           },
         })),
       })),
+      batch: vi.fn(async (statements: Array<{ run(): Promise<unknown> }>) =>
+        Promise.all(statements.map((statement) => statement.run()))
+      ),
     } as unknown as D1Database;
 
     await upsertMemberProfile(

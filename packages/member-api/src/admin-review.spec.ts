@@ -449,6 +449,94 @@ describe("administrative member review", () => {
     expect(await listDirectory(instance, database)).toEqual([MEMBER]);
   });
 
+  it("derives newsletter state and rejects client writes to its profile projection", async () => {
+    const { database, instance } = await fixture({ actor: identity(MEMBER) });
+    await database.prepare(
+      "UPDATE member_profile SET newsletter = 1 WHERE subject = ?",
+    ).bind(MEMBER).run();
+
+    const stale = await request(instance, database, "GET", "/v1/account/me");
+    await expect(stale.json()).resolves.toMatchObject({
+      profile: { newsletter: false },
+    });
+    expect((await request(
+      instance,
+      database,
+      "PATCH",
+      "/v1/account/me",
+      { newsletter: true },
+    )).status).toBe(400);
+    expect(await database.prepare(
+      "SELECT newsletter FROM member_profile WHERE subject = ?",
+    ).bind(MEMBER).first()).toEqual({ newsletter: 1 });
+
+    const now = "2026-01-01T00:00:00.000Z";
+    await database.prepare(
+      `INSERT INTO person (
+         id, issuer, tenantId, displayName, status, attributesJson, source,
+         createdAt, updatedAt
+       ) VALUES ('member-person', ?, 'example', 'Member', 'active', '{}',
+         'test', ?, ?)`,
+    ).bind(ISSUER, now, now).run();
+    await database.prepare(
+      `INSERT INTO person_identifier (
+         id, issuer, personId, namespace, externalId, status, source,
+         verifiedAt, createdAt, updatedAt
+       ) VALUES ('member-identity', ?, 'member-person', 'idp', ?, 'active',
+         'test', ?, ?, ?)`,
+    ).bind(ISSUER, MEMBER, now, now, now).run();
+    await database.prepare(
+      `INSERT INTO norm_entity (
+         id, issuer, tenantId, collection, status, dataJson, createdAt,
+         updatedAt, createdBy
+       ) VALUES ('weekly', ?, 'example', 'newsletters', 'published', '{}',
+         ?, ?, 'test')`,
+    ).bind(ISSUER, now, now).run();
+    await database.prepare(
+      `INSERT INTO person_relationship (
+         id, issuer, personId, relationType, entityCollection, entityId,
+         status, attributesJson, source, createdAt, updatedAt
+       ) VALUES ('member-newsletter', ?, 'member-person',
+         'newsletter_subscriber', 'newsletters', 'weekly', 'active', '{}',
+         'legacy_stale_projection', ?, ?)`,
+    ).bind(ISSUER, now, now).run();
+
+    const derived = await request(instance, database, "GET", "/v1/account/me");
+    await expect(derived.json()).resolves.toMatchObject({
+      profile: { newsletter: true },
+    });
+    await database.prepare(
+      "DELETE FROM member_profile WHERE subject = ?",
+    ).bind(MEMBER).run();
+    const selfUpdated = await request(
+      instance,
+      database,
+      "PATCH",
+      "/v1/account/me",
+      { employer: "Updated" },
+    );
+    expect(selfUpdated.status).toBe(200);
+    expect(await database.prepare(
+      "SELECT newsletter FROM member_profile WHERE subject = ?",
+    ).bind(MEMBER).first()).toEqual({ newsletter: 1 });
+
+    await database.prepare(
+      "DELETE FROM member_profile WHERE subject = ?",
+    ).bind(MEMBER).run();
+    const admin = createApp({ verifier: async () => identity(ROOT) });
+    const corrected = await request(
+      admin,
+      database,
+      "PATCH",
+      `/v1/admin/members/${MEMBER}`,
+      { country: "Canada" },
+    );
+    expect(corrected.status).toBe(200);
+    expect(await database.prepare(
+      "SELECT newsletter FROM member_profile WHERE subject = ?",
+    ).bind(MEMBER).first()).toEqual({ newsletter: 1 });
+  });
+
   it("rejects non-boolean listing consent on profiles", async () => {
     const { database, instance } = await fixture({ actor: identity(MEMBER) });
 
@@ -484,7 +572,7 @@ describe("administrative member review", () => {
           headers: { "Content-Type": "application/json", "CF-Connecting-IP": "192.0.2.10" },
           body: JSON.stringify({
             firstName: "Applicant", lastName: "One", email: current.email,
-            country: "Canada", jobBoardEmail: false, newsletter: false,
+            country: "Canada", jobBoardEmail: false, newsletterRequested: false,
             termsAccepted: true, privacyAccepted: true, ...extra,
           }),
         },
@@ -1096,6 +1184,87 @@ describe("administrative member review", () => {
       ).bind(subject).first()).toEqual({ newsletter: 1 });
   });
 
+  it("does not activate legacy newsletter projections during application approval", async () => {
+    const { database, instance } = await fixture();
+    const now = "2026-01-01T00:00:00.000Z";
+    const subject = "legacy-intent-applicant";
+    await database.prepare(
+      `INSERT INTO person (
+         id, issuer, tenantId, displayName, status, attributesJson, source,
+         createdAt, updatedAt
+       ) VALUES ('legacy-person', ?, 'example', 'Legacy', 'active', '{}',
+         'test', ?, ?)`,
+    ).bind(ISSUER, now, now).run();
+    await database.prepare(
+      `INSERT INTO person_identifier (
+         id, issuer, personId, namespace, externalId, status, source,
+         createdAt, updatedAt
+       ) VALUES ('legacy-identity', ?, 'legacy-person', 'idp', ?, 'active',
+         'test', ?, ?)`,
+    ).bind(ISSUER, subject, now, now).run();
+    await database.prepare(
+      `INSERT INTO norm_entity (
+         id, issuer, tenantId, collection, status, dataJson, createdAt,
+         updatedAt, createdBy
+       ) VALUES ('weekly', ?, 'example', 'newsletters', 'published', '{}',
+         ?, ?, 'test')`,
+    ).bind(ISSUER, now, now).run();
+    await database.prepare(
+      `INSERT INTO person_relationship (
+         id, issuer, personId, relationType, entityCollection, entityId,
+         status, attributesJson, source, createdAt, updatedAt
+       ) VALUES ('legacy-pending', ?, 'legacy-person',
+         'newsletter_subscriber', 'newsletters', 'weekly', 'pending', '{}',
+         'legacy_stale_projection', ?, ?)`,
+    ).bind(ISSUER, now, now).run();
+    await database.prepare(
+      `INSERT INTO member_profile (
+         issuer, subject, affiliationsJson, newsletter, createdAt, updatedAt
+       ) VALUES (?, ?, '[]', 1, ?, ?)`,
+    ).bind(ISSUER, subject, now, now).run();
+    await database.prepare(
+      `INSERT INTO membership_application (
+         id, issuer, subject, identityEmail, payloadJson, status,
+         createdAt, updatedAt
+       ) VALUES ('legacy-application', ?, ?, 'legacy@example.com', ?,
+         'pending', ?, ?)`,
+    ).bind(
+      ISSUER,
+      subject,
+      JSON.stringify({
+        firstName: "Legacy",
+        lastName: "Applicant",
+        country: "Canada",
+        jobBoardEmail: false,
+        newsletterRequested: false,
+        directoryListing: false,
+      }),
+      now,
+      now,
+    ).run();
+
+    const response = await request(
+      instance,
+      database,
+      "POST",
+      "/v1/admin/applications/legacy-application",
+      { status: "approved" },
+    );
+    expect(response.status).toBe(200);
+    expect(await database.prepare(
+      "SELECT status, source FROM person_relationship WHERE id = 'legacy-pending'",
+    ).first()).toEqual({
+      status: "pending",
+      source: "legacy_stale_projection",
+    });
+    expect(await database.prepare(
+      "SELECT newsletter FROM member_profile WHERE subject = ?",
+    ).bind(subject).first()).toEqual({ newsletter: 0 });
+    expect(await database.prepare(
+      "SELECT COUNT(*) AS count FROM person_action",
+    ).first()).toEqual({ count: 0 });
+  });
+
   it("refuses to let a delegate edit a privileged member's profile", async () => {
     const { database, instance } = await fixture({ actor: identity(DELEGATE) });
 
@@ -1306,7 +1475,7 @@ describe("administrative member review", () => {
           email: applicant.email,
           country: "Canada",
           jobBoardEmail: false,
-          newsletter: true,
+          newsletterRequested: false,
           directoryListing: false,
           termsAccepted: true,
           privacyAccepted: true,
@@ -1435,7 +1604,7 @@ describe("administrative member review", () => {
         headers: { "Content-Type": "application/json", "CF-Connecting-IP": "192.0.2.10" },
         body: JSON.stringify({
           firstName: "Applicant", lastName: "One", email: applicant.email, country: "Canada",
-          jobBoardEmail: false, newsletter: false, directoryListing: false,
+          jobBoardEmail: false, newsletterRequested: false, directoryListing: false,
           termsAccepted: true, privacyAccepted: true,
         }),
       },
@@ -1520,6 +1689,56 @@ describe("administrative member review", () => {
     const repaired = createApp({ verifier: async () => identity("nameless") });
     const me = await request(repaired, database, "GET", "/v1/membership/me");
     await expect(me.json()).resolves.toMatchObject({ displayName: "Ada Lovelace", status: "active" });
+  });
+
+  it("repairs legacy newsletter projections from relationships only", async () => {
+    const database = sqliteDatabase({ through: "0011_people_relationships.sql" });
+    const now = "2026-01-01T00:00:00.000Z";
+    for (const [personId, subject, newsletter, status] of [
+      ["stale-person", "stale-subject", 1, null],
+      ["active-person", "active-subject", 0, "active"],
+      ["pending-person", "pending-subject", 1, "pending"],
+    ] as const) {
+      database.prepare(
+        `INSERT INTO person (
+           id, issuer, tenantId, displayName, status, attributesJson, source,
+           createdAt, updatedAt
+         ) VALUES (?, ?, 'example', ?, 'active', '{}', 'test', ?, ?)`,
+      ).bind(personId, ISSUER, personId, now, now).run();
+      database.prepare(
+        `INSERT INTO person_identifier (
+           id, issuer, personId, namespace, externalId, status, source,
+           createdAt, updatedAt
+         ) VALUES (?, ?, ?, 'idp', ?, 'active', 'test', ?, ?)`,
+      ).bind(`${personId}-identity`, ISSUER, personId, subject, now, now).run();
+      database.prepare(
+        `INSERT INTO member_profile (
+           issuer, subject, affiliationsJson, newsletter, createdAt, updatedAt
+         ) VALUES (?, ?, '[]', ?, ?, ?)`,
+      ).bind(ISSUER, subject, newsletter, now, now).run();
+      if (status) {
+        database.prepare(
+          `INSERT INTO person_relationship (
+             id, issuer, personId, relationType, entityCollection, entityId,
+             status, attributesJson, source, createdAt, updatedAt
+           ) VALUES (?, ?, ?, 'newsletter_subscriber', 'newsletters', 'weekly',
+             ?, '{}', 'legacy_stale_projection', ?, ?)`,
+        ).bind(`${personId}-relationship`, ISSUER, personId, status, now, now).run();
+      }
+    }
+
+    database.applyMigration("0012_newsletter_projection_repair.sql");
+    database.applyMigration("0012_newsletter_projection_repair.sql");
+
+    expect(await database.prepare(
+      "SELECT subject, newsletter FROM member_profile ORDER BY subject",
+    ).all()).toEqual({
+      results: [
+        { subject: "active-subject", newsletter: 1 },
+        { subject: "pending-subject", newsletter: 0 },
+        { subject: "stale-subject", newsletter: 0 },
+      ],
+    });
   });
 
   it("edits a pending application's payload while keeping its verified email", async () => {

@@ -20,6 +20,7 @@ import {
   findMemberProfile,
   findMembership,
   findMembershipApplication,
+  hasActiveNewsletterSubscription,
   requestAccountDeletion,
   saveApplication,
   toMembershipResponse,
@@ -83,6 +84,7 @@ import {
   cleanupPersonEmailOutbox,
   flushPersonEmailOutbox,
   registerAudienceRoutes,
+  requestAuthenticatedNewsletterConfirmation,
   type PersonEmailDispatchMessage,
 } from "./audience.js";
 import {
@@ -150,7 +152,11 @@ const applicationSchema = z.object({
   primaryAffiliation: z.string().trim().max(200).optional(),
   affiliations: z.array(z.string().trim().min(1).max(200)).max(50).optional(),
   jobBoardEmail: z.boolean(),
-  newsletter: z.boolean(),
+  newsletterRequested: z.boolean().optional(),
+  newsletterListId: z.string().trim().min(1).max(240).optional(),
+  newsletterListCollection: z.string().trim().min(1).max(64).regex(
+    /^[a-z][a-z0-9_.-]*$/u,
+  ).optional(),
   directoryListing: z.boolean(),
   jobTitle: z.string().trim().max(200).optional(),
   city: z.string().trim().max(100).optional(),
@@ -167,7 +173,6 @@ const accountProfileSchema = z.object({
   primaryAffiliation: z.string().trim().max(200).nullable().optional(),
   affiliations: z.array(z.string().trim().min(1).max(200)).max(50).optional(),
   jobBoardEmail: z.boolean().optional(),
-  newsletter: z.boolean().optional(),
   directoryListing: z.boolean().optional(),
   jobTitle: z.string().trim().max(200).nullable().optional(),
   city: z.string().trim().max(100).nullable().optional(),
@@ -1086,9 +1091,14 @@ export function createApp(dependencies: AppDependencies = {}) {
     if (!membership) {
       return c.json({ error: "membership_not_found" }, 403, { "Cache-Control": "no-store" });
     }
+    const newsletter = await hasActiveNewsletterSubscription(
+      c.env.APP_DB,
+      c.env.IDP_ISSUER,
+      identity,
+    );
     return c.json({
       membership: toMembershipResponse(membership),
-      profile: toAccountProfile(profile),
+      profile: toAccountProfile(profile, newsletter),
     }, 200, { "Cache-Control": "no-store" });
   });
 
@@ -1115,7 +1125,12 @@ export function createApp(dependencies: AppDependencies = {}) {
       parsed.data,
     );
     if (!profile) return c.json({ error: "profile_update_failed" }, 503);
-    return c.json(toAccountProfile(profile), 200, { "Cache-Control": "no-store" });
+    const newsletter = await hasActiveNewsletterSubscription(
+      c.env.APP_DB,
+      c.env.IDP_ISSUER,
+      identity,
+    );
+    return c.json(toAccountProfile(profile, newsletter), 200, { "Cache-Control": "no-store" });
   });
 
   app.get("/v1/account/me/export", async (c) => {
@@ -1124,9 +1139,14 @@ export function createApp(dependencies: AppDependencies = {}) {
     // membership record or a membership application. Unlike profile updates it
     // is not limited to active memberships: an expired or disabled member, and
     // a pending applicant, still own the data they submitted.
-    const [rows, profile] = await Promise.all([
+    const [rows, profile, newsletter] = await Promise.all([
       findAccountExportRows(c.env.APP_DB, c.env.IDP_ISSUER, identity),
       findMemberProfile(c.env.APP_DB, c.env.IDP_ISSUER, identity),
+      hasActiveNewsletterSubscription(
+        c.env.APP_DB,
+        c.env.IDP_ISSUER,
+        identity,
+      ),
     ]);
     const { membership, application } = rows;
     if (!membership && !application) {
@@ -1158,7 +1178,7 @@ export function createApp(dependencies: AppDependencies = {}) {
             payload: JSON.parse(application.payloadJson) as unknown,
           }
         : null,
-      profile: toAccountProfile(profile),
+      profile: toAccountProfile(profile, newsletter),
       person: {
         id: personData.person.id,
         displayName: personData.person.displayName,
@@ -1458,6 +1478,7 @@ export function createApp(dependencies: AppDependencies = {}) {
     await resolveIdentityPerson(c, dependencies, identity);
     let id: string | null;
     try {
+      await processApplicationNewsletterIntent(c, dependencies, parsed);
       id = await saveApplication(
         c.env.APP_DB,
         c.env.IDP_ISSUER,
@@ -1470,9 +1491,7 @@ export function createApp(dependencies: AppDependencies = {}) {
         route: "/v1/membership/applications",
         reason: error instanceof Error ? error.name : "unknown",
       });
-      return c.json({ error: "service_unavailable" }, 503, {
-        "Cache-Control": "no-store",
-      });
+      return applicationPersistenceError(c, error);
     }
     if (!id) {
       const racedApplication = await findMembershipApplication(
@@ -2456,14 +2475,12 @@ export function createApp(dependencies: AppDependencies = {}) {
     if (!parsed.success) return c.json({ error: "invalid_request" }, 400);
     const now = new Date().toISOString();
     const application = await c.env.APP_DB.prepare(
-      `SELECT id, subject, identityEmail AS email, payloadJson, status, reviewVersion
+      `SELECT id, subject, status, reviewVersion
        FROM membership_application
        WHERE issuer = ? AND id = ?`,
     ).bind(c.env.IDP_ISSUER, id).first<{
       id: string;
       subject: string;
-      email: string;
-      payloadJson: string;
       status: "pending" | "approved" | "rejected";
       reviewVersion: number;
     }>();
@@ -2539,35 +2556,6 @@ export function createApp(dependencies: AppDependencies = {}) {
     }
     if (transition.meta.changes !== 1) {
       return c.json({ error: "application_already_reviewed" }, 409);
-    }
-    if (parsed.data.status === "approved") {
-      const payload = JSON.parse(application.payloadJson) as Record<string, unknown>;
-      const person = await resolveIdentityPerson(c, dependencies, {
-        sub: application.subject,
-        email: application.email,
-        name: [
-          typeof payload.firstName === "string" ? payload.firstName : "",
-          typeof payload.lastName === "string" ? payload.lastName : "",
-        ].filter(Boolean).join(" ") || undefined,
-      });
-      await c.env.APP_DB.prepare(
-        `UPDATE member_profile
-         SET newsletter = 1, updatedAt = ?
-         WHERE issuer = ? AND subject = ? AND EXISTS (
-           SELECT 1
-           FROM person_relationship
-           WHERE person_relationship.issuer = member_profile.issuer
-             AND person_relationship.personId = ?
-             AND person_relationship.relationType = 'newsletter_subscriber'
-             AND person_relationship.status = 'active'
-             AND person_relationship.supersededById IS NULL
-         )`,
-      ).bind(
-        new Date().toISOString(),
-        c.env.IDP_ISSUER,
-        application.subject,
-        person.id,
-      ).run();
     }
     await flushEmailOutboxBestEffort(c.env, dependencies);
     return c.json({ id, status: parsed.data.status }, 200, {
@@ -3314,6 +3302,83 @@ async function parseApplicationBody(
   return parsed.success ? parsed.data : null;
 }
 
+async function resolveApplicationNewsletterTarget(
+  database: D1Database,
+  issuer: string,
+  tenantId: string,
+  listCollection: string,
+  requestedListId: string | undefined,
+): Promise<{ listId: string; listCollection: string } | null> {
+  if (requestedListId) {
+    const found = await database.prepare(
+      `SELECT id
+       FROM norm_entity
+       WHERE issuer = ? AND tenantId = ? AND collection = ?
+         AND id = ? AND status = 'published'`,
+    ).bind(
+      issuer,
+      tenantId,
+      listCollection,
+      requestedListId,
+    ).first<{ id: string }>();
+    return found
+      ? { listId: found.id, listCollection }
+      : null;
+  }
+  const candidates = await database.prepare(
+    `SELECT id
+     FROM norm_entity
+     WHERE issuer = ? AND tenantId = ? AND collection = ?
+       AND status = 'published'
+     ORDER BY id
+     LIMIT 2`,
+  ).bind(issuer, tenantId, listCollection).all<{ id: string }>();
+  return candidates.results.length === 1
+    ? { listId: candidates.results[0]!.id, listCollection }
+    : null;
+}
+
+class ApplicationNewsletterInputError extends Error {}
+
+async function processApplicationNewsletterIntent(
+  c: AppContext,
+  dependencies: AppDependencies,
+  application: z.infer<typeof applicationSchema>,
+): Promise<void> {
+  if (application.newsletterRequested !== true) return;
+  const target = await resolveApplicationNewsletterTarget(
+    c.env.APP_DB,
+    c.env.IDP_ISSUER,
+    requiredAudienceTenantId(c.env),
+    application.newsletterListCollection ?? "newsletters",
+    application.newsletterListId,
+  );
+  if (!target) throw new ApplicationNewsletterInputError();
+  await requestAuthenticatedNewsletterConfirmation(
+    c,
+    { dispatchEmail: dependencies.dispatchPersonEmail },
+    {
+      ...target,
+      source: "membership_application",
+      attributes: { intent: "membership_application" },
+    },
+  );
+}
+
+function applicationPersistenceError(
+  c: AppContext,
+  error: unknown,
+): Response {
+  if (error instanceof ApplicationNewsletterInputError) {
+    return c.json({ error: "newsletter_list_required" }, 400, {
+      "Cache-Control": "no-store",
+    });
+  }
+  return c.json({ error: "service_unavailable" }, 503, {
+    "Cache-Control": "no-store",
+  });
+}
+
 async function flushEmailOutbox(
   env: AppBindings,
   dependencies: AppDependencies = {},
@@ -3752,7 +3817,10 @@ const MEMBER_DIRECTORY_SELECT = `SELECT m.id, m.subject,
 
 // The account profile as returned to its own member. A missing profile row is
 // reported as an empty profile, never as a null object.
-function toAccountProfile(profile: MemberProfileRecord | null) {
+function toAccountProfile(
+  profile: MemberProfileRecord | null,
+  newsletter: boolean,
+) {
   return {
     preferredName: profile?.preferredName ?? null,
     country: profile?.country ?? null,
@@ -3761,7 +3829,7 @@ function toAccountProfile(profile: MemberProfileRecord | null) {
     state: profile?.state ?? null,
     affiliations: profile ? JSON.parse(profile.affiliationsJson) as string[] : [],
     jobBoardEmail: profile?.jobBoardEmail === 1,
-    newsletter: profile?.newsletter === 1,
+    newsletter,
     directoryListing: profile?.directoryListing === 1,
     jobTitle: profile?.jobTitle ?? null,
     city: profile?.city ?? null,

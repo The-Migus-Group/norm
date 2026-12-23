@@ -134,6 +134,26 @@ export interface NewsletterUnsubscribe {
   turnstileToken: string;
 }
 
+export type NewsletterSubscriptionStatus =
+  | "none"
+  | "pending"
+  | "active"
+  | "unsubscribed";
+
+export interface AuthenticatedNewsletterSubscription {
+  listId: string;
+  listCollection: string;
+  relationshipId: string | null;
+  status: NewsletterSubscriptionStatus;
+  updatedAt: string | null;
+}
+
+export interface AuthenticatedNewsletterRequest {
+  listCollection?: string;
+  consentText?: string;
+  attributes?: Record<string, unknown>;
+}
+
 export interface EventRegistration {
   email: string;
   displayName?: string;
@@ -229,6 +249,46 @@ export class RelationshipsClient {
       "/v1/newsletter/subscriptions/unsubscribe",
       unsubscribe,
       { auth: "none" },
+    );
+  }
+
+  newsletterState(
+    listId: string,
+    options: Pick<AuthenticatedNewsletterRequest, "listCollection"> = {},
+  ): Promise<AuthenticatedNewsletterSubscription> {
+    return this.api.get(
+      `/v1/newsletter/subscriptions/me/${encodeURIComponent(listId)}` +
+        queryString(options),
+    );
+  }
+
+  requestNewsletterSubscription(
+    listId: string,
+    request: AuthenticatedNewsletterRequest = {},
+  ): Promise<AuthenticatedNewsletterSubscription> {
+    return this.api.post(
+      `/v1/newsletter/subscriptions/me/${encodeURIComponent(listId)}`,
+      request,
+    );
+  }
+
+  resendNewsletterConfirmation(
+    listId: string,
+    options: Pick<AuthenticatedNewsletterRequest, "listCollection"> = {},
+  ): Promise<AuthenticatedNewsletterSubscription> {
+    return this.api.post(
+      `/v1/newsletter/subscriptions/me/${encodeURIComponent(listId)}/confirmation`,
+      options,
+    );
+  }
+
+  withdrawNewsletterSubscription(
+    listId: string,
+    options: Pick<AuthenticatedNewsletterRequest, "listCollection"> = {},
+  ): Promise<AuthenticatedNewsletterSubscription> {
+    return this.api.delete(
+      `/v1/newsletter/subscriptions/me/${encodeURIComponent(listId)}` +
+        queryString(options),
     );
   }
 

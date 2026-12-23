@@ -1,7 +1,8 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { AuthenticationError } from "./auth.js";
 import { TurnstileRejected } from "./contact.js";
 import type { PersonEmailDispatchMessage } from "./audience.js";
 import { createApp } from "./worker.js";
@@ -122,6 +123,10 @@ async function publishEntity(
     "2026-01-01T00:00:00.000Z",
   ).run();
 }
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
 
 describe("person-centered audience lifecycle", () => {
   it("rejects an oversized audience body before verification", async () => {
@@ -281,6 +286,400 @@ describe("person-centered audience lifecycle", () => {
     await expect(database.prepare(
       "SELECT status FROM person_relationship",
     ).first()).resolves.toEqual({ status: "unsubscribed" });
+  });
+
+  it("keeps authenticated newsletter operations independent of membership state", async () => {
+    for (const membershipStatus of [
+      "pending_applicant",
+      "active",
+      "expired",
+    ] as const) {
+      const database = sqliteDatabase();
+      await publishEntity(database, "newsletters", "weekly");
+      const subject = `${membershipStatus}-subject`;
+      const email = `${membershipStatus}@example.com`;
+      const now = "2026-01-01T00:00:00.000Z";
+      if (membershipStatus === "pending_applicant") {
+        await database.prepare(
+          `INSERT INTO membership_application (
+             id, issuer, subject, identityEmail, payloadJson, status,
+             createdAt, updatedAt
+           ) VALUES (?, ?, ?, ?, '{}', 'pending', ?, ?)`,
+        ).bind(
+          "pending-application",
+          issuer,
+          subject,
+          email,
+          now,
+          now,
+        ).run();
+      } else {
+        await database.prepare(
+          `INSERT INTO membership (
+             id, issuer, subject, identityEmail, status, rolesJson,
+             createdAt, updatedAt
+           ) VALUES (?, ?, ?, ?, ?, '["member"]', ?, ?)`,
+        ).bind(
+          `${membershipStatus}-membership`,
+          issuer,
+          subject,
+          email,
+          membershipStatus,
+          now,
+          now,
+        ).run();
+        await database.prepare(
+          `INSERT INTO member_profile (
+             issuer, subject, affiliationsJson, jobBoardEmail,
+             globalPrivacyControl, doNotSellOrShare, marketingConsent,
+             createdAt, updatedAt
+           ) VALUES (?, ?, '[]', 0, 1, 1, 0, ?, ?)`,
+        ).bind(issuer, subject, now, now).run();
+      }
+      const dispatched: PersonEmailDispatchMessage[] = [];
+      const app = createApp({
+        verifier: async () => ({ sub: subject, email }),
+        dispatchPersonEmail: async (_env, message) => {
+          dispatched.push(message);
+          return {};
+        },
+      });
+      const initial = await app.request(
+        `${origin}/v1/newsletter/subscriptions/me/weekly`,
+        { headers: { Authorization: "Bearer test" } },
+        environment(database),
+      );
+      expect(initial.status, membershipStatus).toBe(200);
+      await expect(initial.json()).resolves.toMatchObject({
+        listId: "weekly",
+        status: "none",
+        relationshipId: null,
+      });
+
+      const requested = () => app.request(
+        `${origin}/v1/newsletter/subscriptions/me/weekly`,
+        {
+          method: "POST",
+          headers: {
+            Authorization: "Bearer test",
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            consentText: "Send this list",
+            attributes: { placement: "settings" },
+          }),
+        },
+        environment(database),
+      );
+      expect((await requested()).status, membershipStatus).toBe(202);
+      expect((await requested()).status, membershipStatus).toBe(202);
+      expect(await database.prepare(
+        "SELECT status, COUNT(*) AS count FROM person_relationship",
+      ).first()).toEqual({ status: "pending", count: 1 });
+      expect(await database.prepare(
+        "SELECT COUNT(*) AS count FROM person_action",
+      ).first()).toEqual({ count: 1 });
+      expect(dispatched).toHaveLength(1);
+      expect(await database.prepare(
+        "SELECT action, targetSubject FROM admin_audit",
+      ).first()).toEqual({
+        action: "newsletter_subscription_requested",
+        targetSubject: subject,
+      });
+    }
+  });
+
+  it("rejects anonymous access to identity newsletter operations", async () => {
+    const database = sqliteDatabase();
+    await publishEntity(database, "newsletters", "weekly");
+    const app = createApp({
+      verifier: async (authorization) => {
+        if (!authorization) throw new AuthenticationError();
+        return {
+          sub: "identity-1",
+          email: "person@example.com",
+        };
+      },
+    });
+    const read = await app.request(
+      `${origin}/v1/newsletter/subscriptions/me/weekly`,
+      undefined,
+      environment(database),
+    );
+    const request = await app.request(
+      `${origin}/v1/newsletter/subscriptions/me/weekly`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: "{}",
+      },
+      environment(database),
+    );
+
+    expect(read.status).toBe(401);
+    expect(request.status).toBe(401);
+    expect(await database.prepare(
+      "SELECT COUNT(*) AS count FROM person",
+    ).first()).toEqual({ count: 0 });
+  });
+
+  it("resends idempotently and invalidates confirmation after withdrawal", async () => {
+    const database = sqliteDatabase();
+    await publishEntity(database, "newsletters", "weekly");
+    const subject = "member";
+    const now = "2026-01-01T00:00:00.000Z";
+    await database.prepare(
+      `INSERT INTO membership (
+         id, issuer, subject, identityEmail, status, rolesJson,
+         createdAt, updatedAt
+       ) VALUES ('membership-1', ?, ?, 'member@example.com', 'active',
+         '["member"]', ?, ?)`,
+    ).bind(issuer, subject, now, now).run();
+    const dispatched: PersonEmailDispatchMessage[] = [];
+    const app = createApp({
+      verifier: async () => ({ sub: subject, email: "member@example.com" }),
+      dispatchPersonEmail: async (_env, message) => {
+        dispatched.push(message);
+        return {};
+      },
+    });
+    const requested = await app.request(
+      `${origin}/v1/newsletter/subscriptions/me/weekly`,
+      {
+        method: "POST",
+        headers: {
+          Authorization: "Bearer test",
+          "Content-Type": "application/json",
+        },
+        body: "{}",
+      },
+      environment(database),
+    );
+    expect(requested.status).toBe(202);
+    await database.prepare(
+      "UPDATE person_action SET createdAt = ?",
+    ).bind("2020-01-01T00:00:00.000Z").run();
+
+    const resend = () => app.request(
+      `${origin}/v1/newsletter/subscriptions/me/weekly/confirmation`,
+      {
+        method: "POST",
+        headers: {
+          Authorization: "Bearer test",
+          "Content-Type": "application/json",
+        },
+        body: "{}",
+      },
+      environment(database),
+    );
+    expect((await resend()).status).toBe(202);
+    expect((await resend()).status).toBe(202);
+    expect(await database.prepare(
+      "SELECT COUNT(*) AS count FROM person_action",
+    ).first()).toEqual({ count: 2 });
+    expect(dispatched).toHaveLength(2);
+    expect(await database.prepare(
+      "SELECT COUNT(*) AS count FROM person_action WHERE cancelledAt IS NOT NULL",
+    ).first()).toEqual({ count: 1 });
+
+    const token = new URL(dispatched[1]!.payload.url)
+      .hash.slice(1)
+      .split("=")[1]!;
+    await database.prepare(
+      "UPDATE person_action SET createdAt = ? WHERE cancelledAt IS NULL",
+    ).bind("2020-01-01T00:00:00.000Z").run();
+    const withdrawalRequest = app.request(
+      `${origin}/v1/newsletter/subscriptions/me/weekly`,
+      {
+        method: "DELETE",
+        headers: { Authorization: "Bearer test" },
+      },
+      environment(database),
+    );
+    const confirmationRequest = () => app.request(
+      `${origin}/v1/engagement/actions/confirm`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ token }),
+      },
+      environment(database),
+    );
+    const resendRequest = app.request(
+      `${origin}/v1/newsletter/subscriptions/me/weekly/confirmation`,
+      {
+        method: "POST",
+        headers: {
+          Authorization: "Bearer test",
+          "Content-Type": "application/json",
+        },
+        body: "{}",
+      },
+      environment(database),
+    );
+    const [withdrawn, firstConfirmation, secondConfirmation, racedResend] =
+      await Promise.all([
+      withdrawalRequest,
+      confirmationRequest(),
+      confirmationRequest(),
+      resendRequest,
+    ]);
+    expect(withdrawn.status).toBe(200);
+    await expect(withdrawn.json()).resolves.toMatchObject({
+      status: "unsubscribed",
+    });
+    expect([200, 400]).toContain(firstConfirmation.status);
+    expect([200, 400]).toContain(secondConfirmation.status);
+    expect([200, 202, 409]).toContain(racedResend.status);
+    const latestToken = new URL(dispatched.at(-1)!.payload.url)
+      .hash.slice(1)
+      .split("=")[1]!;
+    const replay = await app.request(
+      `${origin}/v1/engagement/actions/confirm`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ token: latestToken }),
+      },
+      environment(database),
+    );
+    expect(replay.status).toBe(400);
+    expect(await database.prepare(
+      "SELECT status FROM person_relationship",
+    ).first()).toEqual({ status: "unsubscribed" });
+    expect(await database.prepare(
+      "SELECT action FROM admin_audit ORDER BY createdAt, action",
+    ).all<{ action: string }>()).toEqual(expect.objectContaining({
+      results: expect.arrayContaining([
+        { action: "newsletter_subscription_requested" },
+        { action: "newsletter_confirmation_resent" },
+        { action: "newsletter_subscription_withdrawn" },
+      ]),
+    }));
+  });
+
+  it("creates pending application newsletter consent without approval activation", async () => {
+    const database = sqliteDatabase();
+    await publishEntity(database, "newsletters", "weekly");
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({ active: true })));
+    const applicant = {
+      sub: "applicant",
+      email: "applicant@example.com",
+      name: "Applicant One",
+    };
+    const dispatched: PersonEmailDispatchMessage[] = [];
+    const applicantApp = createApp({
+      verifier: async () => applicant,
+      dispatchEmail: async () => undefined,
+      dispatchPersonEmail: async (_env, message) => {
+        dispatched.push(message);
+        return {};
+      },
+    });
+    const applicationEnv = {
+      ...environment(database),
+      INTERNAL_IDENTITY_SECRET: "internal-identity-secret-internal-identity-secret",
+    } as unknown as Env;
+    const legacy = await applicantApp.request(
+      `${origin}/v1/membership/applications`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          firstName: "Applicant",
+          lastName: "One",
+          email: applicant.email,
+          country: "Canada",
+          jobBoardEmail: false,
+          newsletter: true,
+          directoryListing: false,
+          termsAccepted: true,
+          privacyAccepted: true,
+        }),
+      },
+      applicationEnv,
+    );
+    expect(legacy.status).toBe(400);
+    const submitted = await applicantApp.request(
+      `${origin}/v1/membership/applications`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          firstName: "Applicant",
+          lastName: "One",
+          email: applicant.email,
+          country: "Canada",
+          jobBoardEmail: false,
+          newsletterRequested: true,
+          directoryListing: false,
+          termsAccepted: true,
+          privacyAccepted: true,
+        }),
+      },
+      applicationEnv,
+    );
+    expect(submitted.status).toBe(202);
+    expect(await database.prepare(
+      "SELECT status FROM person_relationship",
+    ).first()).toEqual({ status: "pending" });
+    expect(dispatched).toHaveLength(1);
+
+    const admin = "tenant-admin";
+    const now = "2026-01-01T00:00:00.000Z";
+    await database.prepare(
+      `INSERT INTO membership (
+         id, issuer, subject, identityEmail, status, rolesJson,
+         createdAt, updatedAt
+       ) VALUES ('admin-membership', ?, ?, 'admin@example.com', 'active',
+         '["member","tenant_admin"]', ?, ?)`,
+    ).bind(issuer, admin, now, now).run();
+    const adminApp = createApp({
+      verifier: async () => ({ sub: admin, email: "admin@example.com" }),
+      dispatchEmail: async () => undefined,
+    });
+    const application = await database.prepare(
+      "SELECT id FROM membership_application",
+    ).first<{ id: string }>();
+    const approved = await adminApp.request(
+      `${origin}/v1/admin/applications/${application!.id}`,
+      {
+        method: "POST",
+        headers: {
+          Authorization: "Bearer admin",
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ status: "approved" }),
+      },
+      applicationEnv,
+    );
+    expect(approved.status).toBe(200);
+    expect(await database.prepare(
+      "SELECT status FROM person_relationship",
+    ).first()).toEqual({ status: "pending" });
+    expect(await database.prepare(
+      "SELECT newsletter FROM member_profile WHERE subject = ?",
+    ).bind(applicant.sub).first()).toEqual({ newsletter: 0 });
+
+    const token = new URL(dispatched[0]!.payload.url)
+      .hash.slice(1)
+      .split("=")[1]!;
+    const confirmed = await applicantApp.request(
+      `${origin}/v1/engagement/actions/confirm`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ token }),
+      },
+      applicationEnv,
+    );
+    expect(confirmed.status).toBe(200);
+    expect(await database.prepare(
+      "SELECT status FROM person_relationship",
+    ).first()).toEqual({ status: "active" });
+    expect(await database.prepare(
+      "SELECT newsletter FROM member_profile WHERE subject = ?",
+    ).bind(applicant.sub).first()).toEqual({ newsletter: 1 });
   });
 
   it("upgrades an attendee contact into an identity while preserving registration", async () => {
@@ -457,7 +856,7 @@ describe("person-centered audience lifecycle", () => {
       relationships: expect.arrayContaining([
         expect.objectContaining({
           relationType: "newsletter_subscriber",
-          status: "active",
+          status: "pending",
         }),
         expect.objectContaining({
           relationType: "donor",
