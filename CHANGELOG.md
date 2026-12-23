@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.16.0](https://github.com/The-Migus-Group/norm/compare/v0.15.0...v0.16.0) (2026-12-23)
+
+
+### Features
+
+* revise newsletter consent lifecycle ([ef60737](https://github.com/The-Migus-Group/norm/commit/ef6073700759c3df532c4e068e2444bbe4ed4a3e))
+
 ## [0.15.0](https://github.com/The-Migus-Group/norm/compare/v0.14.1...v0.15.0) (2026-12-23)
 
 
