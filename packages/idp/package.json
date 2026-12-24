@@ -1,6 +1,6 @@
 {
   "name": "@the-migus-group/norm-idp",
-  "version": "0.16.0",
+  "version": "0.17.0",
   "description": "Norm standalone OpenID Connect identity provider",
   "type": "module",
   "license": "Apache-2.0",
