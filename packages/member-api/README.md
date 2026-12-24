@@ -16,12 +16,16 @@ D1 database. It is separate from the Norm IdP identity database.
 | `POST /v1/newsletter/subscriptions/me/:listId` | Authenticated identity | request or reuse a pending relationship and issue a private confirmation |
 | `POST /v1/newsletter/subscriptions/me/:listId/confirmation` | Authenticated identity | resend a pending confirmation, subject to idempotency throttling |
 | `DELETE /v1/newsletter/subscriptions/me/:listId` | Authenticated identity | withdraw from one list and cancel pending confirmation actions |
+| `GET /v1/communications/lists` | Authenticated identity | list published communication entities and their configured relation types |
+| `GET/POST/DELETE /v1/communications/me/:collection/:id` | Authenticated identity | read, request, or withdraw one configured communication list |
+| `POST /v1/communications/me/:collection/:id/confirmation` | Authenticated identity | resend a pending list confirmation |
 | `POST /v1/events/:eventId/registrations` | Public + Turnstile | create a pending event-attendee relation and send email confirmation |
 | `POST /v1/engagement/actions/confirm` | Public signed action | verify an email and confirm its relation |
+| `POST /v1/engagement/actions/preview` | Public signed action | safely preview the choices in a confirmation action |
 | `GET /v1/people/me` | Authenticated DPoP OIDC token | the caller's person, relations, membership history, and payments |
 | `GET /v1/session-policy` | Public | current browser/server session limits |
 | `GET /v1/account/me` | DPoP OIDC resource token | account profile and deletion state |
-| `PATCH /v1/account/me` | DPoP OIDC resource token | update profile, communication preferences, and privacy signals |
+| `PATCH /v1/account/me` | DPoP OIDC resource token | update profile and privacy signals; communication flags are read-only |
 | `GET /v1/account/me/export` | DPoP OIDC resource token | the caller's own data held by this API |
 | `POST /v1/account/me/deletion-request` | DPoP OIDC resource token | request deletion/eradication review |
 | `POST /v1/account/logout` | DPoP OIDC resource token | revoke the current application session |
@@ -38,6 +42,12 @@ D1 database. It is separate from the Norm IdP identity database.
 | `DELETE /v1/admin/members/:subject` | Tenant admin | delete membership authorization and erase its identity while retaining unrelated person relations |
 | `GET /v1/admin/applications` | Delegate/tenant admin | list applications |
 | `PATCH /v1/admin/applications/:id` | Delegate/tenant admin | correct a pending application's details |
+| `POST /v1/admin/evidence-imports` | Delegate/tenant admin | import provider-normalized evidence as candidates or suppressions |
+| `GET /v1/admin/evidence-imports/:id` | Delegate/tenant admin | read evidence-import job status |
+| `GET /v1/admin/communications/candidates` | Delegate/tenant admin | list evidence-backed reconfirmation candidates |
+| `GET /v1/admin/communications/suppressions` | Delegate/tenant admin | list authoritative communication suppressions |
+| `POST/GET /v1/admin/communications/reconfirmations...` | Delegate/tenant admin | preview, execute, inspect, or retry bulk reconfirmation |
+| `GET /v1/admin/communications/exports` | Delegate/tenant admin | export one active, verified recipient audience as HubSpot-compatible CSV JSON |
 | `POST /v1/admin/applications/:id` | Delegate/tenant admin | approve or reject |
 | `GET /v1/admin/audit` | Delegate/tenant admin | cursor-paginated audit records |
 | `GET /v1/admin/sessions` | Delegate/tenant admin | cursor-paginated application sessions |
@@ -246,10 +256,11 @@ changes access-token or refresh-token lifetime is rejected and requires an IdP
 deployment cutover. An ordinary member or delegate administrator cannot change
 session policy.
 
-Active members may update profile fields and communication preferences through
-`PATCH /v1/account/me`; omitted fields are preserved. Profile fields include an
-optional `state` (region or province), which a membership application may also
-supply.
+Active members may update profile fields and privacy signals through
+`PATCH /v1/account/me`; omitted fields are preserved. Communication
+relationships are changed only through the generic communication or signed
+action routes. Profile fields include an optional `state` (region or province),
+which a membership application may also supply.
 
 ## Member directory consent
 
@@ -287,17 +298,19 @@ not by itself stop any message. A signal must be sent for the signed-in member
 only. It is never set by an administrator, taken from a membership
 application, or given a default the member did not state.
 
-Newsletter consent is authoritative in the list-specific
-`newsletter_subscriber` relationship. The `member_profile.newsletter` field is
-read-only in the API and derived from whether the caller has any active
-newsletter relationship. Client profile writes to that field are rejected.
+Communication consent is authoritative in list-specific relationships.
+`member_profile.newsletter` and `member_profile.jobBoardEmail` are read-only
+compatibility projections derived from active `newsletter_subscriber` and
+`jobs_email_subscriber` relationships. Client profile writes to either field
+cannot change consent. Direct newsletter writes are rejected; legacy
+`jobBoardEmail` input is accepted and ignored during the compatibility period.
 
-Membership applications accept the optional `newsletterRequested` intent in
-place of the removed `newsletter` Boolean. A true intent creates or reuses a
-pending relationship and sends a private confirmation. If `newsletterListId`
-is omitted, the tenant must have exactly one published newsletter list.
-Approval only creates or updates membership and profile projections; it never
-turns pending newsletter intent into active consent.
+Membership applications accept `newsletterRequested` and
+`jobsEmailRequested` intents. A true intent creates or reuses a pending
+relationship and sends a private confirmation. Approval only creates or
+updates membership and profile projections; it never turns pending intent into
+active consent. Legacy application `jobBoardEmail` and the removed `newsletter`
+Boolean never grant communication consent.
 
 List consent is independent of `marketingConsent`,
 `globalPrivacyControl`, `jobBoardEmail`, and membership status. Authenticated
@@ -306,11 +319,11 @@ request, confirm, or withdraw their own list relationships. No provider
 integration is authoritative here; Norm's relationship remains the
 provider-neutral source of truth.
 
-The 0012 migration repairs legacy profile projections from active relationships,
-and 0013 removes application-payload newsletter projection from the approval
-trigger. Roll back an application binary only after restoring a compatible
-profile-only implementation; an older binary that writes or approves the legacy
-Boolean must not be deployed over these migrations.
+The 0012 migration repairs newsletter projections, 0013 removes
+application-payload newsletter projection, and 0014 adds evidence/import jobs,
+reconfirmation jobs, and the same read-only treatment for Jobs Email. Roll
+back the API binary before any migration rollback; additive evidence tables
+remain in place because they contain auditable history.
 
 ## Data export
 

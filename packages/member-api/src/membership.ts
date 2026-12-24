@@ -213,7 +213,6 @@ const PROFILE_TEXT_FIELDS = [
 ] as const;
 
 const PROFILE_FLAG_FIELDS = [
-  "jobBoardEmail",
   "directoryListing",
   "globalPrivacyControl",
   "doNotSellOrShare",
@@ -227,7 +226,7 @@ export async function findMemberProfile(
 ): Promise<MemberProfileRecord | null> {
   return database.prepare(
     `SELECT issuer, subject, preferredName, country, employer, primaryAffiliation,
-      state, affiliationsJson, jobBoardEmail,
+      state, affiliationsJson,
       CASE WHEN EXISTS (
         SELECT 1
         FROM person_identifier identifier
@@ -242,6 +241,20 @@ export async function findMemberProfile(
           AND relationship.status = 'active'
           AND relationship.supersededById IS NULL
       ) THEN 1 ELSE 0 END AS newsletter,
+      CASE WHEN EXISTS (
+        SELECT 1
+        FROM person_identifier identifier
+        JOIN person_relationship relationship
+          ON relationship.issuer = identifier.issuer
+         AND relationship.personId = identifier.personId
+        WHERE identifier.issuer = member_profile.issuer
+          AND identifier.namespace = 'idp'
+          AND identifier.externalId = member_profile.subject
+          AND identifier.status = 'active'
+          AND relationship.relationType = 'jobs_email_subscriber'
+          AND relationship.status = 'active'
+          AND relationship.supersededById IS NULL
+      ) THEN 1 ELSE 0 END AS jobBoardEmail,
       directoryListing,
       jobTitle, city, bio, globalPrivacyControl, doNotSellOrShare, marketingConsent,
       deletionRequestedAt,
@@ -256,6 +269,20 @@ export async function hasActiveNewsletterSubscription(
   issuer: string,
   identity: VerifiedIdentity,
 ): Promise<boolean> {
+  return hasActiveCommunicationSubscription(
+    database,
+    issuer,
+    identity,
+    "newsletter_subscriber",
+  );
+}
+
+export async function hasActiveCommunicationSubscription(
+  database: D1Database,
+  issuer: string,
+  identity: VerifiedIdentity,
+  relationType: string,
+): Promise<boolean> {
   const row = await database.prepare(
     `SELECT 1 AS found
      FROM person_identifier identifier
@@ -264,15 +291,15 @@ export async function hasActiveNewsletterSubscription(
       AND relationship.personId = identifier.personId
      WHERE identifier.issuer = ? AND identifier.namespace = 'idp'
        AND identifier.externalId = ? AND identifier.status = 'active'
-       AND relationship.relationType = 'newsletter_subscriber'
+       AND relationship.relationType = ?
        AND relationship.status = 'active'
        AND relationship.supersededById IS NULL
      LIMIT 1`,
-  ).bind(issuer, identity.sub).first<{ found: number }>();
+  ).bind(issuer, identity.sub, relationType).first<{ found: number }>();
   return row !== null;
 }
 
-function newsletterProjectionStatement(
+function communicationProjectionStatement(
   database: D1Database,
   issuer: string,
   subject: string,
@@ -290,6 +317,20 @@ function newsletterProjectionStatement(
          AND identifier.externalId = member_profile.subject
          AND identifier.status = 'active'
          AND relationship.relationType = 'newsletter_subscriber'
+         AND relationship.status = 'active'
+         AND relationship.supersededById IS NULL
+     ) THEN 1 ELSE 0 END,
+     jobBoardEmail = CASE WHEN EXISTS (
+       SELECT 1
+       FROM person_identifier identifier
+       JOIN person_relationship relationship
+         ON relationship.issuer = identifier.issuer
+        AND relationship.personId = identifier.personId
+       WHERE identifier.issuer = member_profile.issuer
+         AND identifier.namespace = 'idp'
+         AND identifier.externalId = member_profile.subject
+         AND identifier.status = 'active'
+         AND relationship.relationType = 'jobs_email_subscriber'
          AND relationship.status = 'active'
          AND relationship.supersededById IS NULL
      ) THEN 1 ELSE 0 END
@@ -343,7 +384,7 @@ export async function upsertMemberProfile(
       now,
       now,
     ),
-    newsletterProjectionStatement(database, issuer, identity.sub),
+    communicationProjectionStatement(database, issuer, identity.sub),
   ]);
   return findMemberProfile(database, issuer, identity);
 }
@@ -390,7 +431,7 @@ export async function updateMemberProfileFields(
       now,
       now,
     ),
-    newsletterProjectionStatement(database, issuer, subject),
+    communicationProjectionStatement(database, issuer, subject),
   ]);
   return findMemberProfileBySubject(database, issuer, subject);
 }
@@ -402,7 +443,7 @@ async function findMemberProfileBySubject(
 ): Promise<MemberProfileRecord | null> {
   return database.prepare(
     `SELECT issuer, subject, preferredName, country, state, employer,
-      primaryAffiliation, affiliationsJson, jobBoardEmail,
+      primaryAffiliation, affiliationsJson,
       CASE WHEN EXISTS (
         SELECT 1
         FROM person_identifier identifier
@@ -417,6 +458,20 @@ async function findMemberProfileBySubject(
           AND relationship.status = 'active'
           AND relationship.supersededById IS NULL
       ) THEN 1 ELSE 0 END AS newsletter,
+      CASE WHEN EXISTS (
+        SELECT 1
+        FROM person_identifier identifier
+        JOIN person_relationship relationship
+          ON relationship.issuer = identifier.issuer
+         AND relationship.personId = identifier.personId
+        WHERE identifier.issuer = member_profile.issuer
+          AND identifier.namespace = 'idp'
+          AND identifier.externalId = member_profile.subject
+          AND identifier.status = 'active'
+          AND relationship.relationType = 'jobs_email_subscriber'
+          AND relationship.status = 'active'
+          AND relationship.supersededById IS NULL
+      ) THEN 1 ELSE 0 END AS jobBoardEmail,
       directoryListing, jobTitle, city, bio, globalPrivacyControl, doNotSellOrShare,
       marketingConsent, deletionRequestedAt,
       createdAt, updatedAt
@@ -447,7 +502,7 @@ export async function requestAccountDeletion(
       now,
       now,
     ),
-    newsletterProjectionStatement(database, issuer, identity.sub),
+    communicationProjectionStatement(database, issuer, identity.sub),
     database.prepare(
       `INSERT INTO admin_audit (
          id, issuer, actorSubject, action, targetSubject, detailsJson, createdAt

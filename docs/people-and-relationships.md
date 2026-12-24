@@ -162,6 +162,9 @@ design flexible when a new workflow appears.
 | `person_relationship` | How does one human participate in one entity? | person, relation type, entity, state, source, dates, attributes | Login or application authorization |
 | `person_relationship_event` | What changed on a relationship, when, and why? | from/to state, action, actor, attributes | Current membership status |
 | `person_action` | Is this one-time email proof still valid and unused? | person, email, purpose, target state, expiry | Durable consent by itself |
+| `person_evidence` | What did an external provider or migration report, without treating it as consent? | provider, object, evidence kind, observation, fingerprint, review state | Relationship activation |
+| `person_import_job` | Which provider evidence batch completed, duplicated, or failed? | provider, counts, protected source reference, audit time | Raw provider credentials or contact payloads |
+| `communication_reconfirmation_job` | Which candidate scope was previewed and queued for confirmation? | selected person IDs, lists, counts, retry state | Consent without a signed action |
 | `payment_record` | Which provider payment exists and how is it reconciled? | provider IDs, amount, currency, status, person, relationship | Whether a donor is a member |
 | `payment_event` | Has this provider event already been processed? | provider, provider event ID | Person identity |
 
@@ -888,7 +891,7 @@ This boundary is important for both engineering and tenant design.
 | Relationship shape | person/type/entity tuple, state, attributes, history | Relation names, state vocabulary, relationship attributes |
 | Public workflows | newsletter subscribe/unsubscribe and event registration | New routes can compose the same person/action/relationship primitives |
 | Payments | inbound Stripe webhook, idempotency, mapping, reconciliation | Checkout metadata policy and tenant business workflows |
-| Communication | typed IdP person-action email | Tenant delivery content and future campaign tooling |
+| Communication | configured entities, list relationships, signed actions, evidence and import jobs | Tenant relation types, list collections, provider adapters, and delivery content |
 | Erasure | membership identity deletion and superseded IdP identifier exist | Full canonical-person anonymization/erasure workflow |
 
 The generic relation model is the foundation. It does not mean every possible

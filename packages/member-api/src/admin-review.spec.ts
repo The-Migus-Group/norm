@@ -948,7 +948,7 @@ describe("administrative member review", () => {
     ).bind("applicant-subject").first()).toEqual({
       affiliationsJson: '["Calgary","Edmonton"]',
       employer: "Norm",
-      jobBoardEmail: 1,
+      jobBoardEmail: 0,
       newsletter: 0,
       directoryListing: 1,
     });
@@ -993,7 +993,7 @@ describe("administrative member review", () => {
       bio: "BIO",
       primaryAffiliation: "AFFILIATION",
       affiliationsJson: '["AFFILIATION"]',
-      jobBoardEmail: 1,
+      jobBoardEmail: 0,
       newsletter: 0,
       directoryListing: 1,
       // Privacy signals are never taken from an application, even one that
@@ -1567,7 +1567,7 @@ describe("administrative member review", () => {
       employer: "Norm",
       primaryAffiliation: "Calgary",
       affiliationsJson: '["Calgary","Edmonton"]',
-      jobBoardEmail: 1,
+      jobBoardEmail: 0,
       newsletter: 0,
     });
     expect(dispatchEmail).toHaveBeenCalledWith(

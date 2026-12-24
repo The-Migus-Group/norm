@@ -94,7 +94,7 @@
       "file": "packages/member-api/src/audience.ts",
       "rule": "max-lines-per-function",
       "metrics": [
-        437
+        436
       ]
     },
     {
@@ -177,7 +177,7 @@
         20,
         20,
         22,
-        25,
+        24,
         41
       ]
     },
@@ -186,7 +186,7 @@
       "rule": "max-lines-per-function",
       "metrics": [
         157,
-        2214
+        2209
       ]
     },
     {
