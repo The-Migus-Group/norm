@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.17.0](https://github.com/The-Migus-Group/norm/compare/v0.16.0...v0.17.0) (2026-12-24)
+
+
+### Features
+
+* compose communication consent and evidence ([#26](https://github.com/The-Migus-Group/norm/issues/26)) ([069a5a3](https://github.com/The-Migus-Group/norm/commit/069a5a305a0ec2b84bfb9034800f9138fe32a04c))
+
 ## [0.16.0](https://github.com/The-Migus-Group/norm/compare/v0.15.0...v0.16.0) (2026-12-23)
 
 
