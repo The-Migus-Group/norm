@@ -65,7 +65,6 @@ describe("membership persistence", () => {
       "Calgary",
       "Alberta",
       existing.affiliationsJson,
-      1,
       0,
     ]));
   });

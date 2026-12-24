@@ -90,8 +90,9 @@ data, and no token values in telemetry or persistent storage.
 `MembershipClient` exposes account and session operations:
 
 - `account()` for the current profile/membership;
-- `updateAccount()` for profile and communication preferences, including the
-  `directoryListing` consent flag;
+- `updateAccount()` for profile and privacy preferences, including the
+  `directoryListing` consent flag; communication relationships use the generic
+  relationship client;
 - `updatePrivacy()` for the `globalPrivacyControl`, `doNotSellOrShare`, and
   `marketingConsent` signals on the member's own account;
 - `exportData()` for the member's own data held by the membership API;
@@ -130,13 +131,21 @@ from membership authorization:
 - `requestNewsletterSubscription()` and `resendNewsletterConfirmation()` for
   authenticated, private confirmation actions;
 - `withdrawNewsletterSubscription()` for an immediate list-specific withdrawal;
+- `communicationLists()`, `communicationState()`,
+  `requestCommunicationSubscription()`, and
+  `withdrawCommunicationSubscription()` for configured Newsletter, Jobs
+  Email, or tenant-defined communication entities;
 - `registerForEvent()` for a public event registration;
-- `confirmAction()` for the signed email confirmation action;
+- `previewAction()` and `confirmAction()` for safe list choices and the signed
+  email confirmation action;
 - `me()` for the authenticated person's emails, relationships, memberships,
   and payments;
 - admin person query/create, identifier, relationship, state-transition, and
   merge operations;
 - payment query and explicit tenant-admin reconciliation.
+- provider-neutral evidence import, candidate/suppression review, bulk
+  reconfirmation, status, retry, and independent recipient exports for
+  administrators.
 
 Events, newsletter lists, campaigns, sponsorship packages, and other objects
 use `EntitiesClient`. Relationships refer to those collection IDs, so an
@@ -159,6 +168,15 @@ await relationships.requestNewsletterSubscription(listId, {
 const state = await relationships.newsletterState(listId);
 await relationships.withdrawNewsletterSubscription(listId);
 
+const jobsList = {
+  listCollection: "communication_lists",
+  listId: "sponsor-jobs-email",
+};
+await relationships.requestCommunicationSubscription(jobsList, {
+  consentText: "Send me Sponsor Jobs Email",
+});
+const jobsState = await relationships.communicationState(jobsList);
+
 await relationships.registerForEvent(eventId, {
   email,
   attendeeCount: 2,
@@ -177,6 +195,14 @@ These authenticated newsletter methods use the signed-in identity's verified
 email and do not require active membership. Their confirmation actions remain
 private; the SDK never receives action tokens. `marketingConsent`, GPC,
 `jobBoardEmail`, and membership state do not grant or withdraw list consent.
+`jobBoardEmail` remains a derived compatibility value in `AccountProfile`; use
+the communication-list methods for new behavior.
+
+Admin communication imports submit normalized evidence, not provider
+credentials. HubSpot segment, recipient, and `Not Specified` history becomes a
+candidate; unsubscribe, global unsubscribe, bounce, quarantine, and spam
+history is suppression. Only `active` relationships with verified emails are
+included in `adminCommunicationExport()`.
 
 `adminVerifiedEmails()` follows every person-page cursor, expands emails in the
 same admin list request, keeps active people and verified addresses, and

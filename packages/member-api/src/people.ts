@@ -207,7 +207,12 @@ export async function ensurePersonForIdentity(
     : null;
   let person: PersonRecord | null = null;
   if (email) {
-    const existing = await findPersonByEmail(database, issuer, email);
+    const existing = await findPersonByEmail(
+      database,
+      issuer,
+      email,
+      { includeSuppressed: true },
+    );
     if (existing) person = await readCanonicalPerson(
       database,
       issuer,
@@ -245,7 +250,12 @@ export async function ensurePersonForContact(
   },
 ): Promise<{ person: PersonRecord; email: PersonEmailRecord }> {
   const normalized = normalizePersonEmail(input.email);
-  const existing = await findPersonByEmail(database, issuer, normalized);
+    const existing = await findPersonByEmail(
+      database,
+      issuer,
+      normalized,
+      { includeSuppressed: true },
+    );
   if (existing) {
     const person = await readCanonicalPerson(
       database,
@@ -300,16 +310,20 @@ export async function findPersonByEmail(
   database: D1Database,
   issuer: string,
   email: string,
+  options: { includeSuppressed?: boolean } = {},
 ): Promise<PersonEmailRecord | null> {
   const normalized = normalizePersonEmail(email);
   const digest = await personEmailDigest(normalized);
+  const statusFilter = options.includeSuppressed
+    ? "e.status != 'merged'"
+    : "e.status NOT IN ('suppressed', 'merged')";
   return database.prepare(
     `SELECT e.id, e.personId, e.email, e.emailDigest, e.status,
        e.verifiedAt, e.source, e.createdAt, e.updatedAt
      FROM person_email e
      JOIN person p ON p.issuer = e.issuer AND p.id = e.personId
      WHERE e.issuer = ? AND p.status = 'active'
-       AND e.status != 'suppressed' AND e.status != 'merged'
+       AND ${statusFilter}
        AND (e.emailDigest = ? OR e.email = ?)
      ORDER BY CASE e.status WHEN 'verified' THEN 0 ELSE 1 END, e.createdAt, e.id
      LIMIT 1`,
@@ -644,7 +658,11 @@ export async function createPersonEmail(
     if (status === "verified") {
       await database.prepare(
         `UPDATE person_email
-         SET status = 'verified', emailDigest = ?, verifiedAt = COALESCE(verifiedAt, ?),
+         SET status = CASE
+               WHEN status = 'suppressed' THEN 'suppressed'
+               ELSE 'verified'
+             END,
+             emailDigest = ?, verifiedAt = COALESCE(verifiedAt, ?),
              source = COALESCE(source, ?), updatedAt = ?
          WHERE issuer = ? AND id = ?`,
       ).bind(
@@ -789,7 +807,10 @@ export async function createOrUpdateRelationship(
       input.status,
       input.attributes,
     );
-    await syncMembershipNewsletterPreference(
+    if (input.status !== "candidate" && input.status !== "pending") {
+      await cancelPendingRelationshipActions(database, issuer, existing.id);
+    }
+    await syncMembershipCommunicationProjection(
       database,
       issuer,
       existing.personId,
@@ -830,7 +851,7 @@ export async function createOrUpdateRelationship(
     input.status,
     input.attributes,
   );
-  await syncMembershipNewsletterPreference(
+  await syncMembershipCommunicationProjection(
     database,
     issuer,
     input.personId,
@@ -880,7 +901,10 @@ export async function transitionRelationship(
     input.status,
     attributes,
   );
-  await syncMembershipNewsletterPreference(
+  if (input.status !== "candidate" && input.status !== "pending") {
+    await cancelPendingRelationshipActions(database, issuer, relationshipId);
+  }
+  await syncMembershipCommunicationProjection(
     database,
     issuer,
     relationship.personId,
@@ -1119,9 +1143,21 @@ export async function confirmPersonAction(
   issuer: string,
   tenantId: string,
   token: string,
-  secret: string,
-): Promise<{ relationshipId: string | null; personId: string }> {
-  const action = await verifyActionToken(database, issuer, token, secret);
+  options: {
+    secret: string;
+    selectedRelationshipIds?: string[];
+  },
+): Promise<{
+  relationshipId: string | null;
+  relationshipIds?: string[];
+  personId: string;
+}> {
+  const action = await verifyActionToken(
+    database,
+    issuer,
+    token,
+    options.secret,
+  );
   const personEmail = await requirePersonEmail(
     database,
     issuer,
@@ -1158,6 +1194,16 @@ export async function confirmPersonAction(
       reason: "verified_email",
     });
   }
+  const preferenceTargets =
+    action.purpose === "confirm_communication_preferences"
+      ? await readCommunicationPreferenceTargets(
+          database,
+          issuer,
+          action,
+          personId,
+          options.selectedRelationshipIds ?? [],
+        )
+      : null;
   const now = new Date().toISOString();
   if (!verified) {
     await database.prepare(
@@ -1174,6 +1220,16 @@ export async function confirmPersonAction(
       personEmail.id,
     ).run();
   }
+  if (preferenceTargets) {
+    const relationshipIds = await consumeCommunicationPreferenceAction(
+      database,
+      issuer,
+      action,
+      personId,
+      preferenceTargets,
+    );
+    return { personId, relationshipId: null, relationshipIds };
+  }
   await consumePersonAction(
     database,
     issuer,
@@ -1182,6 +1238,92 @@ export async function confirmPersonAction(
     action.purpose,
   );
   return { personId, relationshipId: action.relationshipId };
+}
+
+export async function previewPersonAction(
+  database: D1Database,
+  issuer: string,
+  tenantId: string,
+  token: string,
+  secret: string,
+): Promise<{
+  purpose: string;
+  choices: Array<{
+    relationshipId: string;
+    listCollection: string;
+    listId: string;
+    relationType: string;
+    displayName: string | null;
+  }>;
+}> {
+  const action = await verifyActionToken(database, issuer, token, secret);
+  const person = await readCanonicalPerson(
+    database,
+    issuer,
+    action.personId,
+    tenantId,
+  );
+  if (person.status !== "active") throw new PersonActionInvalidError();
+  const relationshipIds = actionRelationshipIds(action);
+  if (relationshipIds.length === 0) return { purpose: action.purpose, choices: [] };
+  const placeholders = relationshipIds.map(() => "?").join(", ");
+  const rows = await database.prepare(
+    `SELECT r.id AS relationshipId, r.relationType, r.entityCollection,
+       r.entityId, e.dataJson
+     FROM person_relationship r
+     JOIN norm_entity e
+       ON e.issuer = r.issuer AND e.collection = r.entityCollection
+      AND e.id = r.entityId AND e.tenantId = ?
+     WHERE r.issuer = ? AND r.personId = ? AND r.id IN (${placeholders})
+       AND r.supersededById IS NULL
+     ORDER BY r.entityCollection, r.entityId, r.id`,
+  ).bind(
+    tenantId,
+    issuer,
+    person.id,
+    ...relationshipIds,
+  ).all<{
+    relationshipId: string;
+    relationType: string;
+    entityCollection: string;
+    entityId: string;
+    dataJson: string;
+  }>();
+  if (rows.results.length !== relationshipIds.length) {
+    throw new PersonActionInvalidError();
+  }
+  return {
+    purpose: action.purpose,
+    choices: rows.results.map((row) => ({
+      relationshipId: row.relationshipId,
+      listCollection: row.entityCollection,
+      listId: row.entityId,
+      relationType: row.relationType,
+      displayName: communicationDisplayName(row.dataJson),
+    })),
+  };
+}
+
+function actionRelationshipIds(action: PersonActionRecord): string[] {
+  if (action.relationshipId) return [action.relationshipId];
+  const payload = JSON.parse(action.payloadJson) as Record<string, unknown>;
+  return Array.isArray(payload.relationshipIds)
+    ? payload.relationshipIds.filter(
+        (value): value is string => typeof value === "string",
+      )
+    : [];
+}
+
+function communicationDisplayName(dataJson: string): string | null {
+  const data = JSON.parse(dataJson) as Record<string, unknown>;
+  const communication =
+    data.communication && typeof data.communication === "object"
+      ? data.communication as Record<string, unknown>
+      : {};
+  if (typeof communication.displayName === "string") {
+    return communication.displayName;
+  }
+  return typeof data.name === "string" ? data.name : null;
 }
 
 async function addIdentityDetails(
@@ -1344,13 +1486,64 @@ async function insertRelationshipEvent(
   ).run();
 }
 
-async function syncMembershipNewsletterPreference(
+async function cancelPendingRelationshipActions(
+  database: D1Database,
+  issuer: string,
+  relationshipId: string,
+): Promise<void> {
+  const now = new Date().toISOString();
+  await database.batch([
+    database.prepare(
+      `UPDATE person_action
+       SET cancelledAt = ?
+       WHERE issuer = ? AND consumedAt IS NULL AND cancelledAt IS NULL
+         AND (
+           relationshipId = ? OR (
+             relationshipId IS NULL AND EXISTS (
+               SELECT 1
+               FROM json_each(payloadJson, '$.relationshipIds') selected
+               WHERE selected.value = ?
+             )
+           )
+         )`,
+    ).bind(now, issuer, relationshipId, relationshipId),
+    database.prepare(
+      `UPDATE person_email_outbox
+       SET state = 'handed_off', lastError = 'superseded',
+           leaseUntil = NULL, updatedAt = ?
+       WHERE issuer = ? AND state IN ('pending', 'sending')
+         AND actionId IN (
+           SELECT id FROM person_action
+           WHERE issuer = ? AND cancelledAt = ?
+             AND (
+               relationshipId = ? OR EXISTS (
+                 SELECT 1
+                 FROM json_each(payloadJson, '$.relationshipIds') selected
+                 WHERE selected.value = ?
+               )
+             )
+         )`,
+    ).bind(
+      now,
+      issuer,
+      issuer,
+      now,
+      relationshipId,
+      relationshipId,
+    ),
+  ]);
+}
+
+async function syncMembershipCommunicationProjection(
   database: D1Database,
   issuer: string,
   personId: string,
   relationType: string,
 ): Promise<void> {
-  if (relationType !== "newsletter_subscriber") return;
+  if (
+    relationType !== "newsletter_subscriber" &&
+    relationType !== "jobs_email_subscriber"
+  ) return;
   const now = new Date().toISOString();
   await database.prepare(
     `UPDATE member_profile
@@ -1360,6 +1553,15 @@ async function syncMembershipNewsletterPreference(
            WHERE person_relationship.issuer = member_profile.issuer
              AND person_relationship.personId = ?
              AND person_relationship.relationType = 'newsletter_subscriber'
+             AND person_relationship.status = 'active'
+             AND person_relationship.supersededById IS NULL
+         ) THEN 1 ELSE 0 END,
+         jobBoardEmail = CASE WHEN EXISTS (
+           SELECT 1
+           FROM person_relationship
+           WHERE person_relationship.issuer = member_profile.issuer
+             AND person_relationship.personId = ?
+             AND person_relationship.relationType = 'jobs_email_subscriber'
              AND person_relationship.status = 'active'
              AND person_relationship.supersededById IS NULL
          ) THEN 1 ELSE 0 END,
@@ -1373,7 +1575,7 @@ async function syncMembershipNewsletterPreference(
          AND identifier.externalId = member_profile.subject
          AND identifier.status = 'active'
      )`,
-  ).bind(personId, now, issuer, personId).run();
+  ).bind(personId, personId, now, issuer, personId).run();
 }
 
 async function requirePersonEmail(
@@ -1436,7 +1638,7 @@ async function confirmPendingEmailActions(
       AND e.email = ?
       AND (
         relationship.id IS NULL OR
-        relationship.relationType != 'newsletter_subscriber'
+        relationship.relationType NOT LIKE '%_subscriber'
       )`,
   ).bind(issuer, new Date().toISOString(), normalizePersonEmail(email))
     .all<PersonActionRecord>();
@@ -1534,12 +1736,137 @@ async function consumePersonAction(
     ),
   ]);
   if (consumed.meta.changes !== 1) throw new PersonActionInvalidError();
-  await syncMembershipNewsletterPreference(
+  await syncMembershipCommunicationProjection(
     database,
     issuer,
     personId,
     relationship.relationType,
   );
+}
+
+async function readCommunicationPreferenceTargets(
+  database: D1Database,
+  issuer: string,
+  action: PersonActionRecord,
+  personId: string,
+  selectedIds: string[],
+): Promise<PersonRelationshipRecord[]> {
+  const payload = JSON.parse(action.payloadJson) as Record<string, unknown>;
+  const allowed = Array.isArray(payload.relationshipIds)
+    ? payload.relationshipIds.filter(
+        (value): value is string => typeof value === "string",
+      )
+    : [];
+  const uniqueSelected = [...new Set(selectedIds)];
+  if (
+    uniqueSelected.length !== selectedIds.length ||
+    uniqueSelected.some((id) => !allowed.includes(id))
+  ) {
+    throw new PersonActionInvalidError();
+  }
+  if (uniqueSelected.length === 0) return [];
+  const placeholders = uniqueSelected.map(() => "?").join(", ");
+  const result = await database.prepare(
+    `SELECT id, personId, relationType, entityCollection, entityId, status,
+       attributesJson, source, externalId, startsAt, endsAt, supersededById,
+       version, createdAt, updatedAt
+     FROM person_relationship
+     WHERE issuer = ? AND personId = ? AND id IN (${placeholders})
+       AND status IN ('candidate', 'pending')
+       AND supersededById IS NULL`,
+  ).bind(issuer, personId, ...uniqueSelected).all<PersonRelationshipRecord>();
+  if (result.results.length !== uniqueSelected.length) {
+    throw new PersonActionInvalidError();
+  }
+  return result.results;
+}
+
+async function consumeCommunicationPreferenceAction(
+  database: D1Database,
+  issuer: string,
+  action: PersonActionRecord,
+  personId: string,
+  relationships: PersonRelationshipRecord[],
+): Promise<string[]> {
+  const now = new Date().toISOString();
+  const claimId = crypto.randomUUID();
+  const statements: D1PreparedStatement[] = [
+    database.prepare(
+      `UPDATE person_action
+       SET consumedAt = ?, personId = ?,
+           payloadJson = json_set(payloadJson, '$.consumptionId', ?)
+       WHERE issuer = ? AND id = ? AND consumedAt IS NULL
+         AND cancelledAt IS NULL`,
+    ).bind(now, personId, claimId, issuer, action.id),
+  ];
+  for (const relationship of relationships) {
+    statements.push(
+      database.prepare(
+        `UPDATE person_relationship
+         SET personId = ?, status = 'active',
+             version = version + 1, updatedAt = ?
+         WHERE issuer = ? AND id = ? AND personId = ?
+           AND status IN ('candidate', 'pending')
+           AND supersededById IS NULL
+           AND EXISTS (
+             SELECT 1 FROM person_action
+             WHERE issuer = ? AND id = ? AND consumedAt = ?
+               AND json_extract(payloadJson, '$.consumptionId') = ?
+           )`,
+      ).bind(
+        personId,
+        now,
+        issuer,
+        relationship.id,
+        personId,
+        issuer,
+        action.id,
+        now,
+        claimId,
+      ),
+      database.prepare(
+        `INSERT INTO person_relationship_event (
+           id, issuer, relationshipId, actorSubject, action, fromStatus,
+           toStatus, attributesJson, createdAt
+         )
+         SELECT ?, issuer, id, NULL, 'confirm_communication_preferences', ?,
+           'active', attributesJson, ?
+         FROM person_relationship
+         WHERE issuer = ? AND id = ? AND status = 'active'
+           AND EXISTS (
+             SELECT 1 FROM person_action
+             WHERE issuer = ? AND id = ? AND consumedAt = ?
+               AND json_extract(payloadJson, '$.consumptionId') = ?
+           )`,
+      ).bind(
+        crypto.randomUUID(),
+        relationship.status,
+        now,
+        issuer,
+        relationship.id,
+        issuer,
+        action.id,
+        now,
+        claimId,
+      ),
+    );
+  }
+  const [consumed, ...updates] = await database.batch(statements);
+  if (
+    consumed?.meta.changes !== 1 ||
+    updates.some((_, index) => index % 2 === 0 && updates[index]?.meta.changes !== 1)
+  ) {
+    throw new PersonActionInvalidError();
+  }
+  for (const relationship of relationships) {
+    await syncMembershipCommunicationProjection(
+      database,
+      issuer,
+      personId,
+      relationship.relationType,
+    );
+  }
+  return relationships.map((relationship) => relationship.id);
 }
 
 async function mergedPersonIds(

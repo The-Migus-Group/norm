@@ -21,6 +21,7 @@ export interface AccountProfile {
   primaryAffiliation: string | null;
   state: string | null;
   affiliations: string[];
+  /** Compatibility projection of active Jobs Email relationships; read-only. */
   jobBoardEmail: boolean;
   /** Derived from active newsletter relationships; not writable through the profile API. */
   newsletter: boolean;
@@ -68,6 +69,7 @@ export interface AccountUpdate {
   employer?: string | null;
   primaryAffiliation?: string | null;
   affiliations?: string[];
+  /** @deprecated Communication consent is managed through RelationshipsClient. */
   jobBoardEmail?: boolean;
   /** Grants (`true`) or withdraws (`false`) consent to be listed in the member directory. */
   directoryListing?: boolean;
@@ -255,7 +257,8 @@ export interface MembershipApplication {
   employer?: string;
   primaryAffiliation?: string;
   affiliations?: string[];
-  jobBoardEmail: boolean;
+  /** @deprecated Ignored for communication consent. Use `jobsEmailRequested`. */
+  jobBoardEmail?: boolean;
   /** Requests confirmation for the application newsletter list; it never grants consent. */
   newsletterRequested?: boolean;
   /**
@@ -264,6 +267,10 @@ export interface MembershipApplication {
    */
   newsletterListId?: string;
   newsletterListCollection?: string;
+  /** Requests confirmation for a configured Jobs Email list; never grants consent. */
+  jobsEmailRequested?: boolean;
+  jobsEmailListId?: string;
+  jobsEmailListCollection?: string;
   /** Explicit choice to be listed in the member directory once the application is approved. */
   directoryListing: boolean;
   jobTitle?: string;

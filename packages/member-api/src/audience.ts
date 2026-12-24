@@ -23,6 +23,7 @@ import {
   PersonActionInvalidError,
   PersonMergeConflictError,
   PersonNotFoundError,
+  previewPersonAction,
   readPerson,
   readPersonAggregate,
   transitionRelationship,
@@ -131,6 +132,9 @@ const eventRegistrationSchema = z.object({
 
 const actionSchema = z.object({
   token: z.string().min(1).max(2048),
+  selectedRelationshipIds: z.array(
+    identifierSchema,
+  ).max(200).optional().default([]),
 }).strict();
 
 const newsletterUnsubscribeSchema = z.object({
@@ -338,6 +342,7 @@ export function registerAudienceRoutes(
   dependencies: AudienceDependencies = {},
 ): void {
   registerAuthenticatedNewsletterRoutes(app, dependencies);
+  registerActionPreviewRoute(app);
   registerAudienceCoreRoutes(app, dependencies);
 }
 
@@ -426,12 +431,11 @@ function registerAudienceCoreRoutes(
         c.env.IDP_ISSUER,
         requiredTenantId(c.env),
         parsed.data.token,
-        secret,
+        { secret, selectedRelationshipIds: parsed.data.selectedRelationshipIds },
       );
-      return c.json({
-        status: "confirmed",
-        relationshipId: result.relationshipId,
-      }, 200, { "Cache-Control": "no-store" });
+      return c.json(confirmedActionResponse(result), 200, {
+        "Cache-Control": "no-store",
+      });
     } catch (error) {
       if (error instanceof PersonActionInvalidError) {
         return c.json({ error: "invalid_action" }, 400, {
@@ -791,6 +795,30 @@ function registerAudienceCoreRoutes(
   });
 }
 
+function registerActionPreviewRoute(app: AudienceApp): void {
+  app.post("/v1/engagement/actions/preview", async (c) => {
+    const parsed = actionSchema.safeParse(await parseJsonBody(c.req.raw));
+    if (!parsed.success) return c.json({ error: "invalid_request" }, 400);
+    try {
+      await enforceAudienceRateLimit(c);
+      return c.json(await previewPersonAction(
+        c.env.APP_DB,
+        c.env.IDP_ISSUER,
+        requiredTenantId(c.env),
+        parsed.data.token,
+        actionSecret(c.env),
+      ), 200, { "Cache-Control": "no-store" });
+    } catch (error) {
+      if (error instanceof PersonActionInvalidError) {
+        return c.json({ error: "invalid_action" }, 400, {
+          "Cache-Control": "no-store",
+        });
+      }
+      return publicAudienceError(c, error);
+    }
+  });
+}
+
 async function listAdminPeople(
   c: AudienceContext,
   dependencies: AudienceDependencies,
@@ -825,6 +853,19 @@ async function listAdminPeople(
     }
     throw error;
   }
+}
+
+function confirmedActionResponse(result: {
+  relationshipId: string | null;
+  relationshipIds?: string[];
+}) {
+  return {
+    status: "confirmed" as const,
+    relationshipId: result.relationshipId,
+    ...(result.relationshipIds
+      ? { relationshipIds: result.relationshipIds }
+      : {}),
+  };
 }
 
 export async function flushPersonEmailOutbox(
@@ -1004,7 +1045,13 @@ export interface AuthenticatedNewsletterState {
   listId: string;
   listCollection: string;
   relationshipId: string | null;
-  status: "none" | "pending" | "active" | "unsubscribed";
+  status:
+    | "none"
+    | "candidate"
+    | "pending"
+    | "active"
+    | "unsubscribed"
+    | "suppressed";
   updatedAt: string | null;
 }
 
@@ -1037,8 +1084,13 @@ export async function requestAuthenticatedNewsletterConfirmation(
     c.env.APP_DB,
     c.env.IDP_ISSUER,
     identity.email,
+    { includeSuppressed: true },
   );
-  if (!email || email.personId !== person.id || email.status !== "verified") {
+  if (
+    !email ||
+    email.personId !== person.id ||
+    !["verified", "suppressed"].includes(email.status)
+  ) {
     throw new AuthenticatedNewsletterUnavailableError();
   }
   let relationship = await readNewsletterRelationship(
@@ -1156,8 +1208,13 @@ async function resendAuthenticatedNewsletterConfirmation(
     c.env.APP_DB,
     c.env.IDP_ISSUER,
     identity.email,
+    { includeSuppressed: true },
   );
-  if (!email || email.personId !== person.id || email.status !== "verified") {
+  if (
+    !email ||
+    email.personId !== person.id ||
+    !["verified", "suppressed"].includes(email.status)
+  ) {
     throw new AuthenticatedNewsletterUnavailableError();
   }
   const action = await issueNewsletterConfirmationIfDue(
@@ -1585,9 +1642,11 @@ function newsletterStatus(
   status: string,
 ): Exclude<AuthenticatedNewsletterState["status"], "none"> {
   if (
+    status !== "candidate" &&
     status !== "pending" &&
     status !== "active" &&
-    status !== "unsubscribed"
+    status !== "unsubscribed" &&
+    status !== "suppressed"
   ) {
     throw new NewsletterConfirmationNotPendingError();
   }

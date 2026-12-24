@@ -156,6 +156,124 @@ describe("RelationshipsClient", () => {
     );
   });
 
+  it("exposes generic communication and evidence workflows", async () => {
+    api.get.mockResolvedValue({});
+    api.post.mockResolvedValue({});
+    api.patch.mockResolvedValue({});
+    api.delete.mockResolvedValue({});
+
+    const reference = {
+      listCollection: "communication_lists",
+      listId: "jobs",
+    };
+    await client.communicationLists();
+    expect(api.get).toHaveBeenLastCalledWith("/v1/communications/lists");
+
+    await client.communicationState(reference);
+    expect(api.get).toHaveBeenLastCalledWith(
+      "/v1/communications/me/communication_lists/jobs",
+    );
+
+    await client.requestCommunicationSubscription(reference, {
+      consentText: "Sponsor Jobs Email",
+    });
+    expect(api.post).toHaveBeenLastCalledWith(
+      "/v1/communications/me/communication_lists/jobs",
+      { consentText: "Sponsor Jobs Email" },
+    );
+
+    await client.resendCommunicationConfirmation(reference);
+    expect(api.post).toHaveBeenLastCalledWith(
+      "/v1/communications/me/communication_lists/jobs/confirmation",
+      {},
+    );
+
+    await client.withdrawCommunicationSubscription(reference);
+    expect(api.delete).toHaveBeenLastCalledWith(
+      "/v1/communications/me/communication_lists/jobs",
+    );
+
+    await client.confirmAction("token", ["relationship-1"]);
+    expect(api.post).toHaveBeenLastCalledWith(
+      "/v1/engagement/actions/confirm",
+      { token: "token", selectedRelationshipIds: ["relationship-1"] },
+      { auth: "none" },
+    );
+    await client.confirmAction("legacy-token");
+    expect(api.post).toHaveBeenLastCalledWith(
+      "/v1/engagement/actions/confirm",
+      { token: "legacy-token" },
+      { auth: "none" },
+    );
+    await client.previewAction("token");
+    expect(api.post).toHaveBeenLastCalledWith(
+      "/v1/engagement/actions/preview",
+      { token: "token" },
+      { auth: "none" },
+    );
+
+    await client.adminImportEvidence({
+      provider: "hubspot",
+      sourceReference: "snapshot-1",
+      contacts: [{
+        externalObjectId: "contact-1",
+        email: "candidate@example.com",
+        observedAt: "2026-12-01T00:00:00.000Z",
+        targetLists: [reference],
+      }],
+    });
+    expect(api.post).toHaveBeenLastCalledWith(
+      "/v1/admin/evidence-imports",
+      expect.objectContaining({ provider: "hubspot" }),
+    );
+
+    await client.adminEvidenceImport("job-1");
+    expect(api.get).toHaveBeenLastCalledWith(
+      "/v1/admin/evidence-imports/job-1",
+    );
+    await client.adminReviewEvidence("evidence-1", {
+      personId: "person-1",
+      decision: "matched",
+    });
+    expect(api.patch).toHaveBeenLastCalledWith(
+      "/v1/admin/evidence/evidence-1/review",
+      { personId: "person-1", decision: "matched" },
+    );
+    await client.adminCommunicationCandidates({ source: "hubspot" });
+    await client.adminCommunicationSuppressions({ source: "hubspot" });
+
+    await client.adminPreviewReconfirmation(["person-1"], [reference]);
+    expect(api.post).toHaveBeenLastCalledWith(
+      "/v1/admin/communications/reconfirmations",
+      {
+        action: "preview",
+        personIds: ["person-1"],
+        targetLists: [reference],
+      },
+    );
+
+    await client.adminExecuteReconfirmation("preview-1");
+    expect(api.post).toHaveBeenLastCalledWith(
+      "/v1/admin/communications/reconfirmations",
+      { action: "execute", previewJobId: "preview-1" },
+    );
+    await client.adminReconfirmation("job-1");
+    expect(api.get).toHaveBeenLastCalledWith(
+      "/v1/admin/communications/reconfirmations/job-1",
+    );
+    await client.adminRetryReconfirmation("job-1");
+    expect(api.post).toHaveBeenLastCalledWith(
+      "/v1/admin/communications/reconfirmations/job-1/retry",
+      {},
+    );
+
+    await client.adminCommunicationExport(reference);
+    expect(api.get).toHaveBeenLastCalledWith(
+      "/v1/admin/communications/exports" +
+        "?listCollection=communication_lists&listId=jobs&relationStatus=active",
+    );
+  });
+
   it("pages, expands, and deduplicates verified subscriber emails", async () => {
     api.get
       .mockResolvedValueOnce({
