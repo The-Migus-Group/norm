@@ -181,4 +181,49 @@ describe("magic-link email templates", () => {
     expect(message.html).toContain("transactional event registration notice");
     expect(message.text).toContain("If you did not request this");
   });
+
+  it("renders purpose-specific communication preference reconfirmation email", () => {
+    const message = renderPersonActionEmail(
+      {
+        clientId: "example-client",
+        displayName: "Example Organization",
+        emailFromName: "Example Organization",
+      },
+      {
+        purpose: "confirm_communication_preferences",
+        relationType: null,
+        url: "https://app.example.com/engagement/confirm#token=private-signed-action",
+      },
+    );
+
+    expect(message.subject).toBe(
+      "Example Organization: confirm your email preferences",
+    );
+    expect(message.html).toContain(
+      "You can choose Monthly Newsletter and/or Sponsor Job Board emails",
+    );
+    expect(message.html).toContain(
+      "No communication preferences change until you confirm your choices.",
+    );
+    expect(message.html).toContain(
+      "The private signed link in this email is the only confirmation mechanism, and it expires.",
+    );
+    expect(message.html).toContain("This is not marketing content.");
+    expect(message.html).toContain(
+      'href="https://app.example.com/engagement/confirm#token=private-signed-action"',
+    );
+    expect(message.text).toContain(
+      "Monthly Newsletter and/or Sponsor Job Board emails",
+    );
+    expect(message.text).toContain(
+      "No communication preferences change until you confirm your choices.",
+    );
+    expect(message.text).toContain(
+      "The private signed link in this email is the only confirmation mechanism, and it expires.",
+    );
+    expect(message.text).toContain("This is not marketing content.");
+    expect(message.text).toContain(
+      "https://app.example.com/engagement/confirm#token=private-signed-action",
+    );
+  });
 });

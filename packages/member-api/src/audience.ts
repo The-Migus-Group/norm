@@ -18,6 +18,7 @@ import {
   ensurePersonForIdentity,
   EntityNotFoundError,
   findPersonByEmail,
+  hasLiveCommunicationPreferenceAction,
   listPeople,
   mergePeople,
   PersonActionInvalidError,
@@ -135,6 +136,10 @@ const actionSchema = z.object({
   selectedRelationshipIds: z.array(
     identifierSchema,
   ).max(200).optional().default([]),
+  selectionIntent: z.enum([
+    "update_preferences",
+    "decline_all",
+  ]).optional(),
 }).strict();
 
 const newsletterUnsubscribeSchema = z.object({
@@ -431,7 +436,7 @@ function registerAudienceCoreRoutes(
         c.env.IDP_ISSUER,
         requiredTenantId(c.env),
         parsed.data.token,
-        { secret, selectedRelationshipIds: parsed.data.selectedRelationshipIds },
+        { secret, selectedRelationshipIds: parsed.data.selectedRelationshipIds, selectionIntent: parsed.data.selectionIntent },
       );
       return c.json(confirmedActionResponse(result), 200, {
         "Cache-Control": "no-store",
@@ -1008,6 +1013,13 @@ async function requestRelationshipConfirmation(
       source: input.source,
     },
   );
+  if (await hasLiveCommunicationPreferenceAction(
+    c.env.APP_DB,
+    c.env.IDP_ISSUER,
+    relationship.id,
+  )) {
+    return;
+  }
   actionSecret(c.env);
   publicAppOrigin(c.env);
   const recent = await c.env.APP_DB.prepare(
@@ -1064,6 +1076,7 @@ interface AuthenticatedNewsletterRequest {
   source: string;
   consentText?: string | undefined;
   attributes: Record<string, unknown>;
+  respectSuppression?: boolean;
 }
 
 export async function requestAuthenticatedNewsletterConfirmation(
@@ -1102,6 +1115,11 @@ export async function requestAuthenticatedNewsletterConfirmation(
   );
   if (relationship?.status === "active") {
     return newsletterState(relationship);
+  }
+  if (respectAuthenticatedNewsletterSuppression(input, email, relationship)) {
+    return relationship
+      ? newsletterState(relationship)
+      : emptyNewsletterState(input.listCollection, input.listId);
   }
   const now = new Date().toISOString();
   if (relationship?.status !== "pending") {
@@ -1153,6 +1171,18 @@ export async function requestAuthenticatedNewsletterConfirmation(
   return persisted
     ? newsletterState(persisted)
     : emptyNewsletterState(input.listCollection, input.listId);
+}
+
+function respectAuthenticatedNewsletterSuppression(
+  input: AuthenticatedNewsletterRequest,
+  email: PersonEmailRecord,
+  relationship: PersonRelationshipRecord | null,
+): boolean {
+  return input.respectSuppression === true &&
+    (
+      email.status === "suppressed" ||
+      relationship?.status === "suppressed"
+    );
 }
 
 async function readAuthenticatedNewsletterState(
@@ -1476,6 +1506,13 @@ async function issueNewsletterConfirmationIfDue(
   relationship: PersonRelationshipRecord,
   email: PersonEmailRecord,
 ): Promise<"request" | "resend" | null> {
+  if (await hasLiveCommunicationPreferenceAction(
+    c.env.APP_DB,
+    c.env.IDP_ISSUER,
+    relationship.id,
+  )) {
+    return null;
+  }
   actionSecret(c.env);
   publicAppOrigin(c.env);
   const hadPriorAction = await c.env.APP_DB.prepare(
@@ -1529,6 +1566,20 @@ function newsletterConfirmationActionStatements(
            AND purpose = 'confirm_relationship'
            AND consumedAt IS NULL AND cancelledAt IS NULL
            AND createdAt > ?
+       )
+       AND NOT EXISTS (
+         SELECT 1 FROM person_action preference
+         WHERE preference.issuer = person_relationship.issuer
+           AND preference.purpose = 'confirm_communication_preferences'
+           AND preference.consumedAt IS NULL
+           AND preference.cancelledAt IS NULL
+           AND preference.expiresAt > ?
+           AND EXISTS (
+             SELECT 1 FROM json_each(
+               preference.payloadJson, '$.relationshipIds'
+             ) selected
+             WHERE selected.value = person_relationship.id
+           )
        )`,
   ).bind(
     actionId,
@@ -1542,6 +1593,7 @@ function newsletterConfirmationActionStatements(
     c.env.IDP_ISSUER,
     relationship.id,
     cutoff,
+    createdAt,
   );
   return [
     c.env.APP_DB.prepare(

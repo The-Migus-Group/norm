@@ -5,6 +5,17 @@ import {
   type PersonEmailDispatchMessage,
 } from "./audience.js";
 import {
+  CommunicationEvidenceConfigurationError,
+  CommunicationEvidenceConflictError,
+  CommunicationEvidenceNotFoundError,
+  communicationEvidenceImportSchema,
+  importCommunicationEvidence,
+  readCommunicationEvidenceJob,
+} from "./communication-evidence.js";
+import { registerCommunicationCampaignRoutes } from "./communication-campaigns.js";
+import { registerCommunicationReconciliationRoutes } from
+  "./communication-reconciliation.js";
+import {
   readBoundedRequestText,
   RequestBodyTooLargeError,
 } from "./body.js";
@@ -16,6 +27,7 @@ import {
   createPersonEmail,
   ensurePersonForIdentity,
   findPersonByEmail,
+  hasLiveCommunicationPreferenceAction,
   personEmailDigest,
   transitionRelationship,
   type PersonEmailRecord,
@@ -39,6 +51,11 @@ export interface CommunicationDependencies {
     message: PersonEmailDispatchMessage,
   ) => Promise<{ pending?: number; failed?: number }>;
   requireDelegateAdmin?: (
+    database: D1Database,
+    issuer: string,
+    identity: Variables["identity"],
+  ) => Promise<unknown>;
+  requireTenantAdmin?: (
     database: D1Database,
     issuer: string,
     identity: Variables["identity"],
@@ -174,6 +191,21 @@ const evidenceImportSchema = z.object({
   contacts: z.array(hubspotContactSchema).min(1).max(200),
 }).strict();
 
+function legacyEvidenceImportRequiresTenant(
+  input: z.infer<typeof evidenceImportSchema>,
+): boolean {
+  return input.contacts.some((contact) =>
+    contact.globalUnsubscribed ||
+    contact.hardBounced ||
+    contact.quarantined ||
+    contact.spamReported ||
+    [
+      contact.subscriptionStatus,
+      ...contact.subscriptionHistory.map((item) => item.status),
+    ].includes("unsubscribed")
+  );
+}
+
 export function registerCommunicationRoutes(
   app: CommunicationApp,
   dependencies: CommunicationDependencies = {},
@@ -185,6 +217,8 @@ export function registerCommunicationRoutes(
   });
   registerMemberCommunicationRoutes(app, dependencies);
   registerAdminCommunicationRoutes(app, dependencies);
+  registerCommunicationCampaignRoutes(app, dependencies);
+  registerCommunicationReconciliationRoutes(app, dependencies);
 }
 
 function registerMemberCommunicationRoutes(
@@ -244,11 +278,34 @@ function registerAdminCommunicationRoutes(
   dependencies: CommunicationDependencies,
 ): void {
   app.post("/v1/admin/evidence-imports", async (c) => {
+    const input = await parseImportBody(c.req.raw);
+    if (
+      input &&
+      typeof input === "object" &&
+      "records" in input &&
+      "batchKey" in input
+    ) {
+      await requireTenant(c, dependencies);
+      const parsed = communicationEvidenceImportSchema.safeParse(input);
+      if (!parsed.success) return c.json({ error: "invalid_request" }, 400);
+      try {
+        return c.json(
+          await importCommunicationEvidence(c, parsed.data),
+          202,
+          { "Cache-Control": "no-store" },
+        );
+      } catch (error) {
+        return communicationError(c, error);
+      }
+    }
     await requireDelegate(c, dependencies);
     const parsed = evidenceImportSchema.safeParse(
-      await parseImportBody(c.req.raw),
+      input,
     );
     if (!parsed.success) return c.json({ error: "invalid_request" }, 400);
+    if (legacyEvidenceImportRequiresTenant(parsed.data)) {
+      await requireTenant(c, dependencies);
+    }
     return c.json(await importHubspotEvidence(c, parsed.data), 202, {
       "Cache-Control": "no-store",
     });
@@ -259,6 +316,34 @@ function registerAdminCommunicationRoutes(
       return c.json(await readImportJob(c, c.req.param("jobId")), 200, {
         "Cache-Control": "no-store",
       });
+    } catch (error) {
+      return communicationError(c, error);
+    }
+  });
+  app.post("/v1/admin/communication-evidence-imports", async (c) => {
+    await requireTenant(c, dependencies);
+    const parsed = communicationEvidenceImportSchema.safeParse(
+      await parseImportBody(c.req.raw),
+    );
+    if (!parsed.success) return c.json({ error: "invalid_request" }, 400);
+    try {
+      return c.json(
+        await importCommunicationEvidence(c, parsed.data),
+        202,
+        { "Cache-Control": "no-store" },
+      );
+    } catch (error) {
+      return communicationError(c, error);
+    }
+  });
+  app.get("/v1/admin/communication-evidence-imports/:jobId", async (c) => {
+    await requireDelegate(c, dependencies);
+    try {
+      return c.json(
+        await readCommunicationEvidenceJob(c, c.req.param("jobId")),
+        200,
+        { "Cache-Control": "no-store" },
+      );
     } catch (error) {
       return communicationError(c, error);
     }
@@ -307,6 +392,9 @@ function registerAdminCommunicationQueryRoutes(
       await parseImportBody(c.req.raw),
     );
     if (!parsed.success) return c.json({ error: "invalid_request" }, 400);
+    if (parsed.data.action === "execute") {
+      await requireTenant(c, dependencies);
+    }
     try {
       const job = parsed.data.action === "preview"
         ? await previewReconfirmation(c, parsed.data, dependencies)
@@ -329,7 +417,7 @@ function registerAdminCommunicationQueryRoutes(
     }
   });
   app.post("/v1/admin/communications/reconfirmations/:jobId/retry", async (c) => {
-    await requireDelegate(c, dependencies);
+    await requireTenant(c, dependencies);
     try {
       return c.json(
         await retryReconfirmation(c, c.req.param("jobId")!, dependencies),
@@ -449,6 +537,7 @@ export async function requestCommunicationConfirmationForList(
   dependencies: CommunicationDependencies,
   target: { listCollection: string; listId: string },
   input: z.infer<typeof communicationRequestSchema> = { attributes: {} },
+  options: { respectSuppression?: boolean } = {},
 ) {
   const list = await requireCommunicationList(
     c,
@@ -478,6 +567,12 @@ export async function requestCommunicationConfirmationForList(
   }
   let relationship = await readCommunicationRelationship(c, person.id, list);
   if (relationship?.status === "active") {
+    return communicationState(list, relationship);
+  }
+  if (
+    options.respectSuppression &&
+    (email.status === "suppressed" || relationship?.status === "suppressed")
+  ) {
     return communicationState(list, relationship);
   }
   relationship = await createOrUpdateRelationship(
@@ -720,6 +815,13 @@ async function issueCommunicationAction(
   email: PersonEmailRecord,
 ): Promise<void> {
   const now = new Date().toISOString();
+  if (await hasLiveCommunicationPreferenceAction(
+    c.env.APP_DB,
+    c.env.IDP_ISSUER,
+    relationship.id,
+  )) {
+    return;
+  }
   const cutoff = new Date(
     Date.now() - ACTION_RESEND_SECONDS * 1000,
   ).toISOString();
@@ -943,41 +1045,137 @@ async function importHubspotContact(
   }
   const match = await resolveImportedPerson(c, contact);
   const facts = normalizeHubspotFacts(contact);
-  let imported = 0;
-  let duplicate = 0;
-  let newSuppressionEvidence = false;
-  for (const fact of facts) {
-    const result = await insertPersonEvidence(c, jobId, match, contact, fact);
-    imported += result ? 1 : 0;
-    duplicate += result ? 0 : 1;
-    newSuppressionEvidence ||= result && hubspotFactIsSuppression(fact);
-  }
   const suppressed =
     hubspotIsSuppressed(contact) || match.email.status === "suppressed";
-  for (const list of lists) {
-    await applyImportedRelationshipState(
-      c,
+  const relationships = await applyHubspotRelationshipStates(
+    c,
+    {
       match,
-      list,
+      lists,
       suppressed,
-      newSuppressionEvidence,
+      reapplySuppression: false,
+      observedAt: hubspotSuppressionObservedAt(contact) ??
+        contact.observedAt,
+    },
+  );
+  const evidence = await importHubspotFacts(c, {
+    jobId,
+    match,
+    contact,
+    facts,
+    lists,
+    relationships,
+  });
+  if (evidence.newSuppression) {
+    await applyHubspotRelationshipStates(c, {
+      match,
+      lists,
+      suppressed,
+      reapplySuppression: true,
+      observedAt: hubspotSuppressionObservedAt(contact) ??
+        contact.observedAt,
+    });
+  }
+  if (evidence.newSuppression && hubspotHasGlobalSuppression(contact)) {
+    await suppressImportedEmail(
+      c,
+      match.email.id,
+      match.review
+        ? new Date().toISOString()
+        : hubspotSuppressionObservedAt(contact) ?? contact.observedAt,
     );
   }
-  if (newSuppressionEvidence && (
-    contact.globalUnsubscribed ||
-    contact.hardBounced ||
-    contact.quarantined ||
-    contact.spamReported
-  )) {
-    await suppressImportedEmail(c, match.email.id);
-  }
   return {
-    imported,
-    duplicate,
+    imported: evidence.imported,
+    duplicate: evidence.duplicate,
     candidate: !suppressed,
     suppressed,
     review: match.review,
   };
+}
+
+async function applyHubspotRelationshipStates(
+  c: CommunicationContext,
+  input: {
+    match: { personId: string; review: boolean };
+    lists: CommunicationList[];
+    suppressed: boolean;
+    reapplySuppression: boolean;
+    observedAt: string;
+  },
+): Promise<Map<string, PersonRelationshipRecord>> {
+  const relationships = new Map<string, PersonRelationshipRecord>();
+  for (const list of input.lists) {
+    const relationship = await applyImportedRelationshipState(
+      c,
+      {
+        match: input.match,
+        list,
+        suppressed: input.suppressed,
+        reapplySuppression: input.reapplySuppression,
+        observedAt: input.observedAt,
+      },
+    );
+    if (relationship) relationships.set(relationshipKey(list), relationship);
+  }
+  return relationships;
+}
+
+async function importHubspotFacts(
+  c: CommunicationContext,
+  input: {
+    jobId: string;
+    match: {
+      personId: string;
+      email: PersonEmailRecord;
+      review: boolean;
+      matchBasis: string;
+    };
+    contact: z.infer<typeof hubspotContactSchema>;
+    facts: Array<{ kind: string; value: unknown; observedAt: string }>;
+    lists: CommunicationList[];
+    relationships: Map<string, PersonRelationshipRecord>;
+  },
+): Promise<{
+  imported: number;
+  duplicate: number;
+  newSuppression: boolean;
+}> {
+  let imported = 0;
+  let duplicate = 0;
+  let newSuppression = false;
+  for (const fact of input.facts) {
+    const scopes = hubspotFactIsListScoped(fact) ? input.lists : [null];
+    for (const list of scopes) {
+      const inserted = await insertPersonEvidence(c, {
+        jobId: input.jobId,
+        match: input.match,
+        contact: input.contact,
+        fact,
+        list,
+        relationship: list
+          ? input.relationships.get(relationshipKey(list)) ?? null
+          : null,
+      });
+      imported += Number(inserted);
+      duplicate += Number(!inserted);
+      newSuppression ||= inserted && hubspotFactIsSuppression(fact);
+    }
+  }
+  return { imported, duplicate, newSuppression };
+}
+
+function relationshipKey(list: { collection: string; id: string }): string {
+  return `${list.collection}:${list.id}`;
+}
+
+function hubspotHasGlobalSuppression(
+  contact: z.infer<typeof hubspotContactSchema>,
+): boolean {
+  return contact.globalUnsubscribed ||
+    contact.hardBounced ||
+    contact.quarantined ||
+    contact.spamReported;
 }
 
 async function resolveImportedPerson(
@@ -987,6 +1185,7 @@ async function resolveImportedPerson(
   personId: string;
   email: PersonEmailRecord;
   review: boolean;
+  matchBasis: string;
 }> {
   const provider = await c.env.APP_DB.prepare(
     `SELECT i.personId
@@ -1006,6 +1205,7 @@ async function resolveImportedPerson(
       personId: provider.personId,
       email: await requireImportedEmail(c, provider.personId, contact),
       review: false,
+      matchBasis: "provider_identifier",
     };
   }
   const digest = await personEmailDigest(contact.email);
@@ -1033,6 +1233,9 @@ async function resolveImportedPerson(
       personId,
       email: await requireImportedEmail(c, personId, contact),
       review: matches.results.length > 1,
+      matchBasis: matchedEmail.status === "verified"
+        ? "verified_email"
+        : "suppressed_email",
     };
   }
   const person = await createPerson(
@@ -1057,7 +1260,14 @@ async function resolveImportedPerson(
     "hubspot_import",
   );
   await addProviderIdentifier(c, person.id, contact);
-  return { personId: person.id, email, review: true };
+  return {
+    personId: person.id,
+    email,
+    review: true,
+    matchBasis: matches.results.length > 1
+      ? "unverified_email_review"
+      : "unmatched_email_candidate",
+  };
 }
 
 async function requireImportedEmail(
@@ -1168,15 +1378,27 @@ function normalizeHubspotFacts(
 
 async function insertPersonEvidence(
   c: CommunicationContext,
-  jobId: string,
-  match: { personId: string; email: PersonEmailRecord; review: boolean },
-  contact: z.infer<typeof hubspotContactSchema>,
-  fact: { kind: string; value: unknown; observedAt: string },
+  insertion: {
+    jobId: string;
+    match: {
+      personId: string;
+      email: PersonEmailRecord;
+      review: boolean;
+      matchBasis: string;
+    };
+    contact: z.infer<typeof hubspotContactSchema>;
+    fact: { kind: string; value: unknown; observedAt: string };
+    list: CommunicationList | null;
+    relationship: PersonRelationshipRecord | null;
+  },
 ): Promise<boolean> {
+  const { jobId, match, contact, fact, list, relationship } = insertion;
   const fingerprint = await sha256Base64Url(
     [
       "hubspot",
       contact.externalObjectId,
+      list?.collection ?? "",
+      list?.id ?? "",
       fact.kind,
       JSON.stringify(fact.value),
       fact.observedAt,
@@ -1185,10 +1407,13 @@ async function insertPersonEvidence(
   const result = await c.env.APP_DB.prepare(
     `INSERT INTO person_evidence (
        id, issuer, tenantId, personId, personEmailId, provider,
-       externalObjectId, evidenceKind, observedValueJson, observedAt,
+       externalObjectId, listCollection, listId, relationshipId,
+       evidenceKind, observedValueJson, observedAt,
        importedBy, importJobId, rawReference, fingerprint, confidence,
-       reviewStatus, createdAt
-     ) VALUES (?, ?, ?, ?, ?, 'hubspot', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       reviewStatus, matchBasis, createdAt
+     ) VALUES (
+       ?, ?, ?, ?, ?, 'hubspot', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+     )
      ON CONFLICT(issuer, tenantId, fingerprint) DO NOTHING`,
   ).bind(
     crypto.randomUUID(),
@@ -1197,6 +1422,9 @@ async function insertPersonEvidence(
     match.personId,
     match.email.id,
     contact.externalObjectId,
+    list?.collection ?? null,
+    list?.id ?? null,
+    relationship?.id ?? null,
     fact.kind,
     JSON.stringify(fact.value),
     fact.observedAt,
@@ -1206,6 +1434,7 @@ async function insertPersonEvidence(
     fingerprint,
     match.review ? 70 : 100,
     match.review ? "pending" : "matched",
+    match.matchBasis,
     new Date().toISOString(),
   ).run();
   return result.meta.changes === 1;
@@ -1214,6 +1443,12 @@ async function insertPersonEvidence(
 function hubspotIsSuppressed(
   contact: z.infer<typeof hubspotContactSchema>,
 ): boolean {
+  return hubspotSuppressionObservedAt(contact) !== null;
+}
+
+function hubspotSuppressionObservedAt(
+  contact: z.infer<typeof hubspotContactSchema>,
+): string | null {
   const observations = [
     ...contact.subscriptionHistory,
     {
@@ -1223,20 +1458,32 @@ function hubspotIsSuppressed(
   ];
   const negative = observations
     .filter((observation) => observation.status === "unsubscribed")
-    .map((observation) => Date.parse(observation.observedAt))
-    .sort((left, right) => right - left)[0];
+    .sort((left, right) =>
+      Date.parse(right.observedAt) - Date.parse(left.observedAt)
+    )[0];
   const positive = observations
     .filter((observation) => observation.status === "subscribed")
-    .map((observation) => Date.parse(observation.observedAt))
-    .sort((left, right) => right - left)[0];
-  return (negative !== undefined && (
-    positive === undefined || negative >= positive
-  )) ||
+    .sort((left, right) =>
+      Date.parse(right.observedAt) - Date.parse(left.observedAt)
+    )[0];
+  const suppressedAt: string[] = [];
+  if (
+    negative &&
+    (!positive || Date.parse(negative.observedAt) >= Date.parse(positive.observedAt))
+  ) {
+    suppressedAt.push(negative.observedAt);
+  }
+  if (
     contact.globalUnsubscribed ||
     contact.hardBounced ||
     contact.quarantined ||
-    contact.spamReported ||
-    contact.deletedAt !== undefined && contact.deletedAt !== null;
+    contact.spamReported
+  ) {
+    suppressedAt.push(contact.observedAt);
+  }
+  return suppressedAt.sort(
+    (left, right) => Date.parse(right) - Date.parse(left),
+  )[0] ?? null;
 }
 
 function hubspotFactIsSuppression(
@@ -1247,22 +1494,44 @@ function hubspotFactIsSuppression(
     fact.kind === "hard_bounce" ||
     fact.kind === "quarantine" ||
     fact.kind === "spam_report" ||
-    fact.kind === "provider_deleted" ||
     (
       fact.kind.startsWith("hubspot_subscription_status") &&
       fact.value === "unsubscribed"
     );
 }
 
+function hubspotFactIsListScoped(
+  fact: { kind: string },
+): boolean {
+  return fact.kind.startsWith("hubspot_subscription_status") ||
+    fact.kind === "hubspot_segment_membership" ||
+    fact.kind === "hubspot_recipient_history" ||
+    fact.kind === "unsubscribe";
+}
+
 async function applyImportedRelationshipState(
   c: CommunicationContext,
-  match: { personId: string; review: boolean },
-  list: CommunicationList,
-  suppressed: boolean,
-  reapplySuppression: boolean,
-): Promise<void> {
+  input: {
+    match: { personId: string; review: boolean };
+    list: CommunicationList;
+    suppressed: boolean;
+    reapplySuppression: boolean;
+    observedAt: string;
+  },
+): Promise<PersonRelationshipRecord | null> {
+  const { match, list, suppressed, reapplySuppression, observedAt } = input;
   const existing = await readCommunicationRelationship(c, match.personId, list);
-  if (existing && (!suppressed || !reapplySuppression)) return;
+  if (
+    existing &&
+    (
+      !suppressed ||
+      !reapplySuppression ||
+      existing.status === "suppressed" ||
+      Date.parse(observedAt) < Date.parse(existing.updatedAt)
+    )
+  ) {
+    return existing;
+  }
   const relationship = await createOrUpdateRelationship(
     c.env.APP_DB,
     c.env.IDP_ISSUER,
@@ -1284,25 +1553,40 @@ async function applyImportedRelationshipState(
   if (suppressed) {
     await cancelRelationshipActions(c, relationship.id, new Date().toISOString());
   }
+  return relationship;
 }
 
 async function suppressImportedEmail(
   c: CommunicationContext,
   emailId: string,
+  observedAt: string,
 ): Promise<void> {
   const now = new Date().toISOString();
   await c.env.APP_DB.batch([
     c.env.APP_DB.prepare(
       `UPDATE person_email
        SET status = 'suppressed', updatedAt = ?
-       WHERE issuer = ? AND id = ?`,
-    ).bind(now, c.env.IDP_ISSUER, emailId),
+       WHERE issuer = ? AND id = ? AND status != 'suppressed'
+         AND updatedAt <= ?`,
+    ).bind(now, c.env.IDP_ISSUER, emailId, observedAt),
     c.env.APP_DB.prepare(
       `UPDATE person_action
        SET cancelledAt = ?
        WHERE issuer = ? AND personEmailId = ?
-         AND consumedAt IS NULL AND cancelledAt IS NULL`,
-    ).bind(now, c.env.IDP_ISSUER, emailId),
+         AND consumedAt IS NULL AND cancelledAt IS NULL
+         AND EXISTS (
+           SELECT 1 FROM person_email
+           WHERE issuer = ? AND id = ? AND status = 'suppressed'
+             AND updatedAt = ?
+         )`,
+    ).bind(
+      now,
+      c.env.IDP_ISSUER,
+      emailId,
+      c.env.IDP_ISSUER,
+      emailId,
+      now,
+    ),
   ]);
   await c.env.APP_DB.prepare(
     `UPDATE person_email_outbox
@@ -1342,9 +1626,12 @@ async function reviewEvidence(
   input: z.infer<typeof evidenceReviewSchema>,
 ): Promise<void> {
   const evidence = await c.env.APP_DB.prepare(
-    `SELECT id, personId, provider, externalObjectId
+    `SELECT e.id, e.personId, e.provider, e.externalObjectId,
+       p.attributesJson
      FROM person_evidence
-     WHERE issuer = ? AND tenantId = ? AND id = ?`,
+      AS e
+     LEFT JOIN person AS p ON p.issuer = e.issuer AND p.id = e.personId
+      WHERE e.issuer = ? AND e.tenantId = ? AND e.id = ?`,
   ).bind(
     c.env.IDP_ISSUER,
     requiredTenantId(c.env),
@@ -1354,6 +1641,7 @@ async function reviewEvidence(
     personId: string | null;
     provider: string;
     externalObjectId: string | null;
+    attributesJson: string | null;
   }>();
   const person = await c.env.APP_DB.prepare(
     `SELECT 1 AS found
@@ -1365,16 +1653,44 @@ async function reviewEvidence(
     input.personId,
   ).first<{ found: number }>();
   if (!evidence || !person) throw new CommunicationNotFoundError();
+  await c.env.APP_DB.batch(
+    evidenceReviewStatements(c, evidence, input),
+  );
+  await mergeReviewedCandidate(c, evidence, input);
+  await auditCommunicationOperation(c, "communication_evidence_reviewed", {
+    evidenceId,
+    personId: input.personId,
+    decision: input.decision,
+  });
+}
+
+interface ReviewableEvidence {
+  id: string;
+  personId: string | null;
+  provider: string;
+  externalObjectId: string | null;
+  attributesJson: string | null;
+}
+
+function evidenceReviewStatements(
+  c: CommunicationContext,
+  evidence: ReviewableEvidence,
+  input: z.infer<typeof evidenceReviewSchema>,
+): D1PreparedStatement[] {
+  const scope = evidence.externalObjectId
+    ? "provider = ? AND externalObjectId = ?"
+    : "id = ?";
+  const scopeValues = evidence.externalObjectId
+    ? [evidence.provider, evidence.externalObjectId]
+    : [evidence.id];
   const evidenceUpdate = c.env.APP_DB.prepare(
     input.decision === "rejected"
       ? `UPDATE person_evidence
          SET reviewStatus = ?
-         WHERE issuer = ? AND tenantId = ? AND provider = ?
-           AND externalObjectId = ?`
+         WHERE issuer = ? AND tenantId = ? AND ${scope}`
       : `UPDATE person_evidence
          SET personId = ?, reviewStatus = ?
-         WHERE issuer = ? AND tenantId = ? AND provider = ?
-           AND externalObjectId = ?`,
+         WHERE issuer = ? AND tenantId = ? AND ${scope}`,
   );
   const reviewStatements: D1PreparedStatement[] = [
     input.decision === "rejected"
@@ -1382,19 +1698,27 @@ async function reviewEvidence(
           input.decision,
           c.env.IDP_ISSUER,
           requiredTenantId(c.env),
-          evidence.provider,
-          evidence.externalObjectId,
+          ...scopeValues,
         )
       : evidenceUpdate.bind(
           input.personId,
           input.decision,
           c.env.IDP_ISSUER,
           requiredTenantId(c.env),
-          evidence.provider,
-          evidence.externalObjectId,
+          ...scopeValues,
         ),
   ];
-  if (input.decision !== "rejected" && evidence.personId) {
+  if (
+    input.decision !== "rejected" &&
+    evidence.personId &&
+    evidence.externalObjectId
+  ) {
+    const providerNamespace = evidence.provider === "hubspot"
+      ? "hubspot_contact"
+      : `${evidence.provider}_object`;
+    const providerExternalId = evidence.provider === "hubspot"
+      ? hubspotIdentifierExternalId(c, evidence.externalObjectId ?? "")
+      : `${requiredTenantId(c.env)}:${evidence.externalObjectId}`;
     reviewStatements.push(
       c.env.APP_DB.prepare(
         `UPDATE person_identifier
@@ -1405,10 +1729,8 @@ async function reviewEvidence(
         input.personId,
         new Date().toISOString(),
         c.env.IDP_ISSUER,
-        evidence.provider === "hubspot" ? "hubspot_contact" : evidence.provider,
-        evidence.provider === "hubspot"
-          ? hubspotIdentifierExternalId(c, evidence.externalObjectId ?? "")
-          : evidence.externalObjectId,
+        providerNamespace,
+        providerExternalId,
       ),
       c.env.APP_DB.prepare(
         `UPDATE person_relationship
@@ -1464,12 +1786,98 @@ async function reviewEvidence(
       ),
     );
   }
-  await c.env.APP_DB.batch(reviewStatements);
-  await auditCommunicationOperation(c, "communication_evidence_reviewed", {
-    evidenceId,
-    personId: input.personId,
-    decision: input.decision,
-  });
+  return reviewStatements;
+}
+
+async function mergeReviewedCandidate(
+  c: CommunicationContext,
+  evidence: ReviewableEvidence,
+  input: z.infer<typeof evidenceReviewSchema>,
+): Promise<void> {
+  if (input.decision === "rejected") return;
+  const attributes = evidence.attributesJson
+    ? JSON.parse(evidence.attributesJson) as Record<string, unknown>
+    : {};
+  if (
+    evidence.personId &&
+    evidence.personId !== input.personId &&
+    attributes.importCandidate === true
+  ) {
+    await archiveReviewedCandidate(c, evidence.personId, input.personId);
+  }
+  await c.env.APP_DB.prepare(
+    `UPDATE person
+     SET attributesJson = json_remove(
+       attributesJson, '$.importCandidate', '$.matchStatus'
+     ),
+         updatedAt = ?
+     WHERE issuer = ? AND tenantId = ? AND id = ?`,
+  ).bind(
+    new Date().toISOString(),
+    c.env.IDP_ISSUER,
+    requiredTenantId(c.env),
+    input.personId,
+  ).run();
+}
+
+async function archiveReviewedCandidate(
+  c: CommunicationContext,
+  sourcePersonId: string,
+  targetPersonId: string,
+): Promise<void> {
+  const now = new Date().toISOString();
+  await c.env.APP_DB.batch([
+    c.env.APP_DB.prepare(
+      `UPDATE person_action
+       SET cancelledAt = ?
+       WHERE issuer = ? AND personId = ? AND consumedAt IS NULL
+         AND cancelledAt IS NULL`,
+    ).bind(now, c.env.IDP_ISSUER, sourcePersonId),
+    c.env.APP_DB.prepare(
+      `UPDATE person_email_outbox
+       SET state = 'handed_off', lastError = 'reviewed_mapping',
+           leaseUntil = NULL, updatedAt = ?
+       WHERE issuer = ? AND state IN ('pending', 'sending')
+         AND actionId IN (
+           SELECT id FROM person_action
+           WHERE issuer = ? AND personId = ? AND cancelledAt = ?
+         )`,
+    ).bind(
+      now,
+      c.env.IDP_ISSUER,
+      c.env.IDP_ISSUER,
+      sourcePersonId,
+      now,
+    ),
+    c.env.APP_DB.prepare(
+      `UPDATE person_email
+       SET status = 'suppressed', updatedAt = ?
+       WHERE issuer = ? AND personId = ? AND status != 'merged'`,
+    ).bind(now, c.env.IDP_ISSUER, sourcePersonId),
+    c.env.APP_DB.prepare(
+      `UPDATE person
+       SET status = 'merged', mergedIntoId = ?, updatedAt = ?
+       WHERE issuer = ? AND id = ? AND status = 'active'`,
+    ).bind(
+      targetPersonId,
+      now,
+      c.env.IDP_ISSUER,
+      sourcePersonId,
+    ),
+    c.env.APP_DB.prepare(
+      `INSERT INTO person_merge (
+         id, issuer, sourcePersonId, targetPersonId, actorSubject, reason,
+         detailsJson, createdAt
+       ) VALUES (?, ?, ?, ?, ?, 'reviewed_person_mapping', '{}', ?)`,
+    ).bind(
+      crypto.randomUUID(),
+      c.env.IDP_ISSUER,
+      sourcePersonId,
+      targetPersonId,
+      c.get("identity").sub,
+      now,
+    ),
+  ]);
 }
 
 async function listCommunicationCandidates(
@@ -1509,6 +1917,11 @@ async function listCommunicationCandidates(
      JOIN person_evidence e
        ON e.issuer = r.issuer AND e.tenantId = p.tenantId
       AND e.personId = r.personId
+      AND (
+        e.relationshipId = r.id OR
+        (e.listCollection = r.entityCollection AND e.listId = r.entityId) OR
+        (e.listCollection IS NULL AND e.listId IS NULL)
+      )
      WHERE ${filters.join(" AND ")}
      GROUP BY r.id
      ORDER BY r.id
@@ -1535,6 +1948,11 @@ async function listCommunicationCandidates(
      JOIN person_evidence e
        ON e.issuer = r.issuer AND e.tenantId = p.tenantId
       AND e.personId = r.personId
+      AND (
+        e.relationshipId = r.id OR
+        (e.listCollection = r.entityCollection AND e.listId = r.entityId) OR
+        (e.listCollection IS NULL AND e.listId IS NULL)
+      )
      WHERE ${countFilters.join(" AND ")}`,
   ).bind(...countValues).first<{ totalCount: number }>();
   return pagedCandidates(
@@ -1588,6 +2006,11 @@ async function listCommunicationSuppressions(
       AND e.evidenceKind IN (
         'unsubscribe', 'global_unsubscribe', 'hard_bounce',
         'quarantine', 'spam_report'
+      )
+      AND (
+        e.relationshipId = r.id OR
+        (e.listCollection = r.entityCollection AND e.listId = r.entityId) OR
+        (e.listCollection IS NULL AND e.listId IS NULL)
       )
      WHERE r.issuer = ? AND r.status = 'suppressed'
        ${listFilters.length > 0 ? `AND ${listFilters.join(" AND ")}` : ""}
@@ -2081,6 +2504,20 @@ async function requireDelegate(
   );
 }
 
+async function requireTenant(
+  c: CommunicationContext,
+  dependencies: CommunicationDependencies,
+): Promise<void> {
+  if (!dependencies.requireTenantAdmin) {
+    throw new CommunicationConfigurationError();
+  }
+  await dependencies.requireTenantAdmin(
+    c.env.APP_DB,
+    c.env.IDP_ISSUER,
+    c.get("identity"),
+  );
+}
+
 async function parseImportBody(request: Request): Promise<unknown | null> {
   if (
     request.headers.get("content-type")?.split(";", 1)[0]
@@ -2110,7 +2547,10 @@ function communicationError(
   c: CommunicationContext,
   error: unknown,
 ): Response {
-  if (error instanceof CommunicationNotFoundError) {
+  if (
+    error instanceof CommunicationNotFoundError ||
+    error instanceof CommunicationEvidenceNotFoundError
+  ) {
     return c.json({ error: "communication_not_found" }, 404, {
       "Cache-Control": "no-store",
     });
@@ -2121,12 +2561,16 @@ function communicationError(
     });
   }
   if (error instanceof CommunicationConfirmationNotPendingError ||
-      error instanceof CommunicationConflictError) {
+      error instanceof CommunicationConflictError ||
+      error instanceof CommunicationEvidenceConflictError) {
     return c.json({ error: "communication_conflict" }, 409, {
       "Cache-Control": "no-store",
     });
   }
-  if (error instanceof CommunicationConfigurationError) {
+  if (
+    error instanceof CommunicationConfigurationError ||
+    error instanceof CommunicationEvidenceConfigurationError
+  ) {
     return c.json({ error: "service_unavailable" }, 503, {
       "Cache-Control": "no-store",
     });

@@ -92,6 +92,7 @@ import {
   registerCommunicationRoutes,
   requestCommunicationConfirmationForList,
 } from "./communications.js";
+import { processCommunicationCampaignBatch } from "./communication-campaigns.js";
 import {
   ensurePersonForContact,
   ensurePersonForIdentity,
@@ -2734,6 +2735,7 @@ function registerAudienceAndCommunicationRoutes(
   registerCommunicationRoutes(app, {
     dispatchEmail: dependencies.dispatchPersonEmail,
     requireDelegateAdmin,
+    requireTenantAdmin,
   });
 }
 
@@ -2764,6 +2766,7 @@ export default {
     await env.APP_DB.prepare(
       "DELETE FROM dpop_replay WHERE expiresAt <= ?",
     ).bind(now.toISOString()).run();
+    await processCommunicationCampaignBatch(env);
     await flushEmailOutbox(env);
     await flushPersonEmailOutbox(env);
     await cleanupEmailOutbox(env.APP_DB, now);
@@ -3434,6 +3437,7 @@ async function processApplicationCommunicationIntents(
       { dispatchEmail: dependencies.dispatchPersonEmail },
       targets.jobsEmail,
       { attributes: { intent: "membership_application" } },
+      { respectSuppression: true },
     );
   }
 }
@@ -3450,6 +3454,7 @@ async function processApplicationNewsletterIntent(
       ...target,
       source: "membership_application",
       attributes: { intent: "membership_application" },
+      respectSuppression: true,
     },
   );
 }

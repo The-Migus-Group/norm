@@ -137,15 +137,17 @@ from membership authorization:
   Email, or tenant-defined communication entities;
 - `registerForEvent()` for a public event registration;
 - `previewAction()` and `confirmAction()` for safe list choices and the signed
-  email confirmation action;
+  email confirmation action, including explicit multi-list
+  `update_preferences`/`decline_all` intent;
 - `me()` for the authenticated person's emails, relationships, memberships,
   and payments;
 - admin person query/create, identifier, relationship, state-transition, and
   merge operations;
 - payment query and explicit tenant-admin reconciliation.
-- provider-neutral evidence import, candidate/suppression review, bulk
-  reconfirmation, status, retry, and independent recipient exports for
-  administrators.
+- provider-neutral list-scoped evidence import, candidate/suppression review,
+  reconciliation summaries, immutable server-selected campaign previews,
+  asynchronous execution, progress, retry, and independent recipient exports
+  for administrators.
 
 Events, newsletter lists, campaigns, sponsorship packages, and other objects
 use `EntitiesClient`. Relationships refer to those collection IDs, so an
@@ -199,10 +201,19 @@ private; the SDK never receives action tokens. `marketingConsent`, GPC,
 the communication-list methods for new behavior.
 
 Admin communication imports submit normalized evidence, not provider
-credentials. HubSpot segment, recipient, and `Not Specified` history becomes a
-candidate; unsubscribe, global unsubscribe, bounce, quarantine, and spam
-history is suppression. Only `active` relationships with verified emails are
-included in `adminCommunicationExport()`.
+credentials. The provider-neutral `adminImportCommunicationEvidence()` contract
+accepts reviewed `personId` mappings and independent evidence for each list.
+The legacy `adminImportEvidence()` HubSpot adapter remains compatible.
+Unverified-email proposals require review and never merge people automatically.
+Only `active` relationships with verified emails are included in
+`adminCommunicationExport()`.
+
+Use `adminPreviewReconfirmationCampaign()` with a source and list selection to
+create an immutable server-side snapshot. A tenant administrator starts it
+with `adminExecuteReconfirmationCampaign()`; scheduled processing creates
+bounded batches through the existing action and outbox infrastructure.
+Recipients confirm selected relationships with `confirmAction(token, ids,
+"update_preferences")` or explicitly use `decline_all`.
 
 `adminVerifiedEmails()` follows every person-page cursor, expands emails in the
 same admin list request, keeps active people and verified addresses, and
