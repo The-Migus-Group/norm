@@ -52,7 +52,9 @@ const evidenceRecordSchema = z.object({
     namespace: slug,
     externalId: identifier,
   }).strict()).max(20).default([]),
-  matchReason: identifier.optional(),
+  // A reviewed reason is a coded token, never free text, because it is written
+  // to the audit trail. `slug` allows only a short lowercase code.
+  matchReason: slug.optional(),
   email: z.string().trim().email().max(254).optional(),
   displayName: z.string().trim().min(1).max(200).optional(),
   observedAt: isoDateTime,
@@ -63,13 +65,35 @@ const evidenceRecordSchema = z.object({
   spamReported: z.boolean().default(false),
   deletedAt: isoDateTime.nullable().optional(),
   rawReference: identifier.optional(),
-}).strict().refine(
-  (value) =>
+}).strict().superRefine((value, ctx) => {
+  if (
     new Set(value.listEvidence.map((evidence) =>
       `${evidence.targetList.listCollection}:${evidence.targetList.listId}`
-    )).size === value.listEvidence.length,
-  "Communication list evidence must be unique",
-);
+    )).size !== value.listEvidence.length
+  ) {
+    ctx.addIssue({
+      code: "custom",
+      message: "Communication list evidence must be unique",
+    });
+  }
+  // A prepared person ID is a reviewed mapping. The spec accepts it when the
+  // relation to the source is supported by identity hints, or when the
+  // operation is explicitly recorded as a tenant-admin reviewed mapping.
+  // Without a supporting hint, that explicit record is the reviewed reason,
+  // so one is required: an ID alone must not attach a provider's evidence to
+  // an arbitrary person. The reason is written to the audit entry.
+  if (
+    value.personId !== undefined &&
+    value.identityHints.length === 0 &&
+    value.matchReason === undefined
+  ) {
+    ctx.addIssue({
+      code: "custom",
+      path: ["matchReason"],
+      message: "matchReason is required for a personId without identity hints",
+    });
+  }
+});
 
 export const communicationEvidenceImportSchema = z.object({
   provider: slug,
@@ -444,6 +468,10 @@ async function auditReviewedEvidenceMapping(
     provider: record.provider,
     externalObjectId: record.externalObjectId ?? null,
     jobId,
+    identityHintCount: record.identityHints.length,
+    // The reviewed reason is what an operator attests when no identity hint
+    // supports the mapping, so the audit entry records it.
+    matchReason: record.matchReason ?? null,
   });
 }
 
@@ -481,6 +509,20 @@ async function resolveReviewedEvidencePerson(
     record.identityHints,
   )) {
     throw new CommunicationEvidenceConflictError();
+  }
+  if (record.email) {
+    const verifiedOwner = await c.env.APP_DB.prepare(
+      `SELECT personId
+       FROM person_email
+       WHERE issuer = ? AND email = ?
+         AND status = 'verified'`,
+    ).bind(
+      c.env.IDP_ISSUER,
+      record.email.trim().toLowerCase(),
+    ).first<{ personId: string }>();
+    if (verifiedOwner && verifiedOwner.personId !== person.id) {
+      throw new CommunicationEvidenceConflictError();
+    }
   }
   for (const hint of record.identityHints) {
     await addPersonIdentifier(
@@ -1159,23 +1201,44 @@ async function cancelEvidenceRelationshipActions(
   relationshipId: string,
 ): Promise<void> {
   const now = new Date().toISOString();
+  await c.env.APP_DB.batch([
+    c.env.APP_DB.prepare(
+      `UPDATE person_action
+       SET cancelledAt = ?
+       WHERE issuer = ? AND relationshipId = ?
+         AND consumedAt IS NULL AND cancelledAt IS NULL`,
+    ).bind(now, c.env.IDP_ISSUER, relationshipId),
+    c.env.APP_DB.prepare(
+      `UPDATE person_action
+       SET cancelledAt = ?
+       WHERE issuer = ? AND relationshipId IS NULL
+         AND consumedAt IS NULL AND cancelledAt IS NULL
+         AND EXISTS (
+           SELECT 1
+           FROM json_each(payloadJson, '$.relationshipIds') selected
+           WHERE selected.value = ?
+         )`,
+    ).bind(now, c.env.IDP_ISSUER, relationshipId),
+  ]);
   await c.env.APP_DB.prepare(
-    `UPDATE person_action
-     SET cancelledAt = ?
-     WHERE issuer = ? AND relationshipId = ?
-       AND consumedAt IS NULL AND cancelledAt IS NULL`,
-  ).bind(now, c.env.IDP_ISSUER, relationshipId).run();
-  await c.env.APP_DB.prepare(
-    `UPDATE person_action
-     SET cancelledAt = ?
-     WHERE issuer = ? AND relationshipId IS NULL
-       AND consumedAt IS NULL AND cancelledAt IS NULL
-       AND EXISTS (
-         SELECT 1
-         FROM json_each(payloadJson, '$.relationshipIds') selected
-         WHERE selected.value = ?
+    `UPDATE person_email_outbox
+     SET state = 'handed_off', lastError = 'relationship_cancelled',
+         leaseUntil = NULL, updatedAt = ?
+     WHERE issuer = ? AND state IN ('pending', 'sending')
+       AND actionId IN (
+         SELECT id FROM person_action
+         WHERE issuer = ? AND cancelledAt = ?
+           AND (
+             relationshipId = ?
+             OR EXISTS (
+               SELECT 1
+               FROM json_each(payloadJson, '$.relationshipIds') selected
+               WHERE selected.value = ?
+             )
+           )
        )`,
-  ).bind(now, c.env.IDP_ISSUER, relationshipId).run();
+  ).bind(now, c.env.IDP_ISSUER, c.env.IDP_ISSUER, now,
+    relationshipId, relationshipId).run();
 }
 
 async function requireCommunicationList(

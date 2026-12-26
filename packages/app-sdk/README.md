@@ -212,6 +212,9 @@ Use `adminPreviewReconfirmationCampaign()` with a source and list selection to
 create an immutable server-side snapshot. A tenant administrator starts it
 with `adminExecuteReconfirmationCampaign()`; scheduled processing creates
 bounded batches through the existing action and outbox infrastructure.
+While it is previewing or running, a tenant administrator stops it with
+`adminCancelReconfirmationCampaign()`; repeated cancellation or cancellation
+after completion, failure or expiry returns a conflict.
 Recipients confirm selected relationships with `confirmAction(token, ids,
 "update_preferences")` or explicitly use `decline_all`.
 

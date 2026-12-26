@@ -873,6 +873,210 @@ function confirmedActionResponse(result: {
   };
 }
 
+async function campaignOutboxStillLive(
+  env: AppBindings,
+  actionId: string,
+): Promise<boolean> {
+  const action = await env.APP_DB.prepare(
+    `SELECT campaignId
+     FROM person_action
+     WHERE issuer = ? AND id = ?`,
+  ).bind(env.IDP_ISSUER, actionId)
+    .first<{ campaignId: string | null }>();
+  if (!action?.campaignId) return true;
+  const campaign = await env.APP_DB.prepare(
+    `SELECT status, expiresAt
+     FROM communication_reconfirmation_campaign
+     WHERE issuer = ? AND tenantId = ? AND id = ?`,
+  ).bind(
+    env.IDP_ISSUER,
+    env.TENANT_ID,
+    action.campaignId,
+  ).first<{ status: string; expiresAt: string }>();
+  return Boolean(campaign &&
+    campaign.status === "running" &&
+    Date.parse(campaign.expiresAt) > Date.now());
+}
+
+async function claimCampaignOutboxRow(
+  env: AppBindings,
+  row: PersonOutboxRow,
+  now: number,
+): Promise<boolean> {
+  const claimed = await env.APP_DB.prepare(
+    `UPDATE person_email_outbox
+     SET state = 'sending', leaseUntil = ?, updatedAt = ?
+     WHERE issuer = ? AND id = ? AND state IN ('pending', 'failed')
+       AND nextAttemptAt <= ? AND (leaseUntil IS NULL OR leaseUntil <= ?)
+       AND NOT EXISTS (
+         SELECT 1
+         FROM person_action action
+         JOIN communication_reconfirmation_campaign campaign
+           ON campaign.issuer = action.issuer
+          AND campaign.id = action.campaignId
+         WHERE action.issuer = ?
+           AND action.id = person_email_outbox.actionId
+           AND (
+             campaign.status IN ('cancelled', 'expired', 'completed', 'failed')
+             OR campaign.expiresAt <= ?
+           )
+       )`,
+  ).bind(
+    now + 60_000,
+    nowIso(now),
+    env.IDP_ISSUER,
+    row.id,
+    now,
+    now,
+    env.IDP_ISSUER,
+    nowIso(now),
+  ).run();
+  return claimed.meta.changes === 1;
+}
+
+async function keepPersonEmailPending(
+  env: AppBindings,
+  row: PersonOutboxRow,
+  now: number,
+): Promise<void> {
+  await env.APP_DB.prepare(
+    `UPDATE person_email_outbox
+     SET state = 'pending', nextAttemptAt = ?, leaseUntil = NULL,
+         updatedAt = ?
+     WHERE issuer = ? AND id = ?
+       AND NOT EXISTS (
+         SELECT 1
+         FROM person_action action
+         JOIN communication_reconfirmation_campaign campaign
+           ON campaign.issuer = action.issuer
+          AND campaign.id = action.campaignId
+         WHERE action.issuer = ?
+           AND action.id = person_email_outbox.actionId
+           AND (
+             campaign.status IN ('cancelled', 'expired', 'completed', 'failed')
+             OR campaign.expiresAt <= ?
+           )
+       )`,
+  ).bind(
+    now + 30_000,
+    nowIso(now),
+    env.IDP_ISSUER,
+    row.id,
+    env.IDP_ISSUER,
+    nowIso(now),
+  ).run();
+}
+
+async function handoffPersonEmail(
+  env: AppBindings,
+  row: PersonOutboxRow,
+  now: number,
+  obsolete = false,
+): Promise<void> {
+  await env.APP_DB.prepare(
+    `UPDATE person_email_outbox
+     SET state = 'handed_off', attemptCount = attemptCount + 1,
+         leaseUntil = NULL, lastError = ?, updatedAt = ?
+     WHERE issuer = ? AND id = ?
+       AND NOT EXISTS (
+         SELECT 1
+         FROM person_action action
+         JOIN communication_reconfirmation_campaign campaign
+           ON campaign.issuer = action.issuer
+          AND campaign.id = action.campaignId
+         WHERE action.issuer = ?
+           AND action.id = person_email_outbox.actionId
+           AND (
+             campaign.status IN ('cancelled', 'expired', 'completed', 'failed')
+             OR campaign.expiresAt <= ?
+           )
+       )`,
+  ).bind(
+    obsolete ? "obsolete_action" : null,
+    nowIso(now),
+    env.IDP_ISSUER,
+    row.id,
+    env.IDP_ISSUER,
+    nowIso(now),
+  ).run();
+}
+
+async function retryPersonEmail(
+  env: AppBindings,
+  input: {
+    row: PersonOutboxRow;
+    now: number;
+    terminal: boolean;
+    nextAttempt: number;
+    error: unknown;
+  },
+): Promise<void> {
+  await env.APP_DB.prepare(
+    `UPDATE person_email_outbox
+     SET state = ?, attemptCount = attemptCount + 1,
+         nextAttemptAt = ?, leaseUntil = NULL, lastError = ?, updatedAt = ?
+     WHERE issuer = ? AND id = ?
+       AND NOT EXISTS (
+         SELECT 1
+         FROM person_action action
+         JOIN communication_reconfirmation_campaign campaign
+           ON campaign.issuer = action.issuer
+          AND campaign.id = action.campaignId
+         WHERE action.issuer = ?
+           AND action.id = person_email_outbox.actionId
+           AND (
+             campaign.status IN ('cancelled', 'expired', 'completed', 'failed')
+             OR campaign.expiresAt <= ?
+           )
+       )`,
+  ).bind(
+    input.terminal ? "failed" : "pending",
+    input.now + input.nextAttempt,
+    input.error instanceof Error ? input.error.name : "unknown",
+    nowIso(input.now),
+    env.IDP_ISSUER,
+    input.row.id,
+    env.IDP_ISSUER,
+    nowIso(input.now),
+  ).run();
+}
+
+async function processOnePersonEmailOutbox(
+  env: AppBindings,
+  dependencies: AudienceDependencies,
+  row: PersonOutboxRow,
+  now: number,
+): Promise<void> {
+  try {
+    const message = await buildPersonEmailDispatchMessage(env, row);
+    const dispatch = dependencies.dispatchEmail ?? dispatchPersonEmail;
+    const receipt = await dispatch(env, message);
+    if (!(await campaignOutboxStillLive(env, row.actionId))) return;
+    if (receipt?.pending) {
+      await keepPersonEmailPending(env, row, now);
+      return;
+    }
+    if (receipt?.failed) throw new Error("Person email delivery failed");
+    await handoffPersonEmail(env, row, now);
+  } catch (error) {
+    if (error instanceof PersonActionInvalidError) {
+      await handoffPersonEmail(env, row, now, true);
+      return;
+    }
+    const nextAttempt = Math.min(
+      1_000 * 2 ** Math.min(row.attemptCount, 8),
+      60 * 60_000,
+    );
+    await retryPersonEmail(env, {
+      row,
+      now,
+      terminal: row.attemptCount + 1 >= 12,
+      nextAttempt,
+      error,
+    });
+  }
+}
+
 export async function flushPersonEmailOutbox(
   env: AppBindings,
   dependencies: AudienceDependencies = {},
@@ -881,65 +1085,8 @@ export async function flushPersonEmailOutbox(
   const now = Date.now();
   const rows = await readPersonEmailOutbox(env.APP_DB, env.IDP_ISSUER, now, onlyActionId);
   for (const row of rows) {
-    const claimed = await env.APP_DB.prepare(
-      `UPDATE person_email_outbox
-       SET state = 'sending', leaseUntil = ?, updatedAt = ?
-       WHERE issuer = ? AND id = ? AND state IN ('pending', 'failed')
-         AND nextAttemptAt <= ? AND (leaseUntil IS NULL OR leaseUntil <= ?)`,
-    ).bind(
-      now + 60_000,
-      nowIso(now),
-      env.IDP_ISSUER,
-      row.id,
-      now,
-      now,
-    ).run();
-    if (claimed.meta.changes !== 1) continue;
-    try {
-      const message = await buildPersonEmailDispatchMessage(env, row);
-      const dispatch = dependencies.dispatchEmail ?? dispatchPersonEmail;
-      const receipt = await dispatch(env, message);
-      if (receipt?.pending) {
-        await deferPersonOutbox(env.APP_DB, env.IDP_ISSUER, row.id);
-        continue;
-      }
-      if (receipt?.failed) throw new Error("Person email delivery failed");
-      await env.APP_DB.prepare(
-        `UPDATE person_email_outbox
-         SET state = 'handed_off', attemptCount = attemptCount + 1,
-             leaseUntil = NULL, lastError = NULL, updatedAt = ?
-         WHERE issuer = ? AND id = ?`,
-      ).bind(nowIso(now), env.IDP_ISSUER, row.id).run();
-    } catch (error) {
-      if (error instanceof PersonActionInvalidError) {
-        await env.APP_DB.prepare(
-          `UPDATE person_email_outbox
-           SET state = 'handed_off', attemptCount = attemptCount + 1,
-               leaseUntil = NULL, lastError = 'obsolete_action',
-               updatedAt = ?
-           WHERE issuer = ? AND id = ?`,
-        ).bind(nowIso(now), env.IDP_ISSUER, row.id).run();
-        continue;
-      }
-      const nextAttempt = Math.min(
-        1_000 * 2 ** Math.min(row.attemptCount, 8),
-        60 * 60_000,
-      );
-      const terminal = row.attemptCount + 1 >= 12;
-      await env.APP_DB.prepare(
-        `UPDATE person_email_outbox
-         SET state = ?, attemptCount = attemptCount + 1,
-             nextAttemptAt = ?, leaseUntil = NULL, lastError = ?, updatedAt = ?
-         WHERE issuer = ? AND id = ?`,
-      ).bind(
-        terminal ? "failed" : "pending",
-        now + nextAttempt,
-        error instanceof Error ? error.name : "unknown",
-        nowIso(now),
-        env.IDP_ISSUER,
-        row.id,
-      ).run();
-    }
+    if (!(await claimCampaignOutboxRow(env, row, now))) continue;
+    await processOnePersonEmailOutbox(env, dependencies, row, now);
   }
 }
 
@@ -1807,6 +1954,42 @@ async function createPersonAction(
   };
 }
 
+async function dispatchedRecipientIsLive(
+  env: AppBindings,
+  actionId: string,
+): Promise<boolean> {
+  const recipient = await env.APP_DB.prepare(
+    `SELECT
+       p.status AS personStatus,
+       e.status AS emailStatus,
+       r.status AS relationshipStatus,
+       a.campaignId
+     FROM person_action a
+     JOIN person p ON p.issuer = a.issuer AND p.id = a.personId
+     JOIN person_email e ON e.issuer = a.issuer AND e.id = a.personEmailId
+     LEFT JOIN person_relationship r
+       ON r.issuer = a.issuer AND r.id = a.relationshipId
+     WHERE a.issuer = ? AND a.id = ?`,
+  ).bind(env.IDP_ISSUER, actionId)
+    .first<{
+      personStatus: string;
+      emailStatus: string;
+      relationshipStatus: string | null;
+      campaignId: string | null;
+    }>();
+  if (!recipient ||
+      recipient.personStatus !== "active" ||
+      recipient.emailStatus === "suppressed" ||
+      recipient.emailStatus === "merged") {
+    return false;
+  }
+  if (!recipient.campaignId) return true;
+  return !recipient.relationshipStatus ||
+    !["active", "unsubscribed", "suppressed", "withdrawn"].includes(
+      recipient.relationshipStatus,
+    );
+}
+
 async function buildPersonEmailDispatchMessage(
   env: AppBindings,
   row: PersonOutboxRow,
@@ -1814,7 +1997,7 @@ async function buildPersonEmailDispatchMessage(
   const action = await env.APP_DB.prepare(
     `SELECT a.id, a.personId, a.personEmailId, a.relationshipId, a.purpose,
        a.targetStatus, a.payloadJson, a.expiresAt, a.consumedAt, a.cancelledAt,
-       a.createdAt, r.relationType, r.entityCollection, r.entityId
+       a.campaignId, a.createdAt, r.relationType, r.entityCollection, r.entityId
      FROM person_action a
      LEFT JOIN person_relationship r
        ON r.issuer = a.issuer AND r.id = a.relationshipId
@@ -1826,6 +2009,12 @@ async function buildPersonEmailDispatchMessage(
   }>();
   if (!action || action.consumedAt || action.cancelledAt ||
       Date.parse(action.expiresAt) <= Date.now()) {
+    throw new PersonActionInvalidError();
+  }
+  if (!(await campaignOutboxStillLive(env, action.id))) {
+    throw new PersonActionInvalidError();
+  }
+  if (!(await dispatchedRecipientIsLive(env, action.id))) {
     throw new PersonActionInvalidError();
   }
   const token = await createActionToken(
@@ -1911,24 +2100,6 @@ async function readPersonEmailOutbox(
      LIMIT 20`,
   ).bind(...values).all<PersonOutboxRow>();
   return result.results;
-}
-
-async function deferPersonOutbox(
-  database: D1Database,
-  issuer: string,
-  id: string,
-): Promise<void> {
-  await database.prepare(
-    `UPDATE person_email_outbox
-     SET state = 'pending', leaseUntil = NULL, nextAttemptAt = ?,
-         updatedAt = ?
-     WHERE issuer = ? AND id = ?`,
-  ).bind(
-    Date.now() + 30_000,
-    new Date().toISOString(),
-    issuer,
-    id,
-  ).run();
 }
 
 async function cancelPendingActions(

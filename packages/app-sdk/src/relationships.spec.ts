@@ -334,6 +334,11 @@ describe("RelationshipsClient", () => {
       "/v1/admin/communications/reconfirmation-campaigns/campaign-1/retry",
       {},
     );
+    await client.adminCancelReconfirmationCampaign("campaign-1");
+    expect(api.post).toHaveBeenLastCalledWith(
+      "/v1/admin/communications/reconfirmation-campaigns/campaign-1/cancel",
+      {},
+    );
 
     await client.adminCommunicationExport(reference);
     expect(api.get).toHaveBeenLastCalledWith(

@@ -453,14 +453,7 @@ describe("generic communications", () => {
       {},
     );
     expect(requested.status).toBe(202);
-    const confirmed = await request(
-      subscriber,
-      database,
-      "POST",
-      "/v1/engagement/actions/confirm",
-      { token: tokenFrom(dispatchPersonEmail) },
-    );
-    expect(confirmed.status).toBe(200);
+    expect(dispatchPersonEmail).not.toHaveBeenCalled();
     const reimported = await request(
       app,
       database,
@@ -470,12 +463,13 @@ describe("generic communications", () => {
     );
     expect(reimported.status).toBe(202);
     expect(await database.prepare(
-      `SELECT r.status
+      `SELECT r.status, e.status AS emailStatus
        FROM person_relationship r
        JOIN person_email e
          ON e.issuer = r.issuer AND e.personId = r.personId
-       WHERE e.email = 'suppressed@example.com'`,
-    ).first()).toEqual({ status: "active" });
+       WHERE e.email = 'suppressed@example.com'
+         AND r.entityId = 'monthly'`,
+    ).first()).toEqual({ status: "pending", emailStatus: "suppressed" });
     const olderSuppression = await request(
       app,
       database,
@@ -513,7 +507,7 @@ describe("generic communications", () => {
        FROM person_relationship r
        JOIN person_email e ON e.personId = r.personId
        WHERE e.email = 'suppressed@example.com'`,
-    ).first()).toEqual({ status: "active", emailStatus: "verified" });
+    ).first()).toEqual({ status: "pending", emailStatus: "suppressed" });
   });
 
   it("keeps application communication intent pending through approval", async () => {
@@ -1500,6 +1494,7 @@ describe("generic communications", () => {
           provider: "hubspot",
           externalObjectId: "stale-unsubscribe-contact",
           personId: "canonical",
+          matchReason: "reviewed_manifest",
           email: "canonical@example.com",
           observedAt: "2026-01-15T00:00:00.000Z",
           listEvidence: [{
@@ -1550,6 +1545,7 @@ describe("generic communications", () => {
             provider: "hubspot",
             externalObjectId: "mapped-without-email",
             personId: "canonical",
+            matchReason: "reviewed_manifest",
             observedAt: "2026-12-21T00:00:00.000Z",
             listEvidence: [{
               targetList: {
@@ -1592,6 +1588,98 @@ describe("generic communications", () => {
     expect(await database.prepare(
       `SELECT status FROM person_email WHERE id = 'canonical-email'`,
     ).first()).toEqual({ status: "unverified" });
+  });
+
+  it("rejects a bare reviewed personId and audits a reasoned reviewed mapping", async () => {
+    const database = sqliteDatabase();
+    await seedAdmin(database);
+    await publishList(database, "monthly", "newsletter_subscriber");
+    await database.prepare(
+      `INSERT INTO person (
+         id, issuer, tenantId, displayName, status, attributesJson, source,
+         createdAt, updatedAt
+       ) VALUES ('reviewed-person', ?, ?, 'Reviewed', 'active', '{}',
+         'corpus', ?, ?)`,
+    ).bind(issuer, tenantId, now, now).run();
+    const app = createApp({ verifier: async () => identity("root") });
+    const bare = await request(
+      app,
+      database,
+      "POST",
+      "/v1/admin/communication-evidence-imports",
+      {
+        provider: "hubspot",
+        sourceReference: "bare-mapping",
+        batchKey: "bare-mapping",
+        records: [{
+          provider: "hubspot",
+          externalObjectId: "bare-contact",
+          personId: "reviewed-person",
+          email: "unrelated@example.com",
+          observedAt: "2026-12-21T00:00:00.000Z",
+          listEvidence: [{
+            targetList: {
+              listCollection: "communication_lists",
+              listId: "monthly",
+            },
+            status: "subscribed",
+            observedAt: "2026-12-21T00:00:00.000Z",
+          }],
+        }],
+      },
+    );
+    expect(bare.status).toBe(400);
+    expect(await database.prepare(
+      `SELECT COUNT(*) AS count FROM person_email
+       WHERE email = 'unrelated@example.com'`,
+    ).first()).toEqual({ count: 0 });
+    expect(await database.prepare(
+      `SELECT COUNT(*) AS count FROM person_evidence
+       WHERE externalObjectId = 'bare-contact'`,
+    ).first()).toEqual({ count: 0 });
+
+    const reasoned = await request(
+      app,
+      database,
+      "POST",
+      "/v1/admin/communication-evidence-imports",
+      {
+        provider: "hubspot",
+        sourceReference: "reasoned-mapping",
+        batchKey: "reasoned-mapping",
+        records: [{
+          provider: "hubspot",
+          externalObjectId: "reasoned-contact",
+          personId: "reviewed-person",
+          matchReason: "reviewed_manifest",
+          email: "reasoned@example.com",
+          observedAt: "2026-12-21T00:00:00.000Z",
+          listEvidence: [{
+            targetList: {
+              listCollection: "communication_lists",
+              listId: "monthly",
+            },
+            status: "subscribed",
+            observedAt: "2026-12-21T00:00:00.000Z",
+          }],
+        }],
+      },
+    );
+    expect(reasoned.status).toBe(202);
+    await expect(reasoned.json()).resolves.toMatchObject({
+      status: "completed",
+      candidateCount: 0,
+      failureCount: 0,
+    });
+    const audit = await database.prepare(
+      `SELECT detailsJson FROM admin_audit
+       WHERE action = 'communication_reviewed_person_mapping'`,
+    ).first<{ detailsJson: string }>();
+    expect(JSON.parse(audit!.detailsJson)).toMatchObject({
+      personId: "reviewed-person",
+      matchReason: "reviewed_manifest",
+      identityHintCount: 0,
+    });
   });
 
   it("keeps ambiguous unverified matches reviewable and locally suppressed", async () => {
@@ -1985,6 +2073,13 @@ describe("generic communications", () => {
       { action: "execute", previewId },
     );
     expect(execute.status).toBe(403);
+    const cancel = await request(
+      delegate,
+      database,
+      "POST",
+      `/v1/admin/communications/reconfirmation-campaigns/${previewId}/cancel`,
+    );
+    expect(cancel.status).toBe(403);
     const preparedImport = await request(
       delegate,
       database,
@@ -2716,4 +2811,410 @@ describe("generic communications", () => {
       status: "preview",
     });
   }, 60_000);
+
+  it("cancels a preview and rejects terminal campaign cancellation", async () => {
+    const database = sqliteDatabase();
+    await seedAdmin(database);
+    await publishList(database, "monthly", "newsletter_subscriber");
+    const app = createApp({ verifier: async () => identity("root") });
+    const preview = await request(
+      app,
+      database,
+      "POST",
+      "/v1/admin/communications/reconfirmation-campaigns",
+      {
+        action: "preview",
+        selection: {
+          source: "all",
+          targetLists: [{
+            listCollection: "communication_lists",
+            listId: "monthly",
+          }],
+        },
+      },
+    );
+    expect(preview.status).toBe(200);
+    const previewBody = await preview.json() as { id: string };
+    const cancelPreview = await request(
+      app,
+      database,
+      "POST",
+      `/v1/admin/communications/reconfirmation-campaigns/${previewBody.id}/cancel`,
+    );
+    expect(cancelPreview.status).toBe(200);
+    await expect(cancelPreview.json()).resolves.toMatchObject({
+      id: previewBody.id,
+      status: "cancelled",
+    });
+
+    for (const terminal of ["completed", "failed", "expired"]) {
+      await database.prepare(
+        `INSERT INTO communication_reconfirmation_campaign (
+           id, issuer, tenantId, status, selectionKey, selectionFingerprint,
+           sourceSnapshot, selectionJson, targetListsJson, snapshotJson,
+           countsJson, createdBy, createdAt, updatedAt, expiresAt
+         ) VALUES (?, ?, ?, ?, 'terminal', 'terminal', '{}', '{}', '[]', '[]',
+           '{}', 'root', ?, ?, ?)`,
+      ).bind(
+        `terminal-${terminal}`,
+        issuer,
+        tenantId,
+        terminal,
+        now,
+        now,
+        "2099-01-01T00:00:00.000Z",
+      ).run();
+      const terminalCancel = await request(
+        app,
+        database,
+        "POST",
+        `/v1/admin/communications/reconfirmation-campaigns/terminal-${terminal}/cancel`,
+      );
+      expect(terminalCancel.status).toBe(409);
+    }
+  });
+
+  it("cancels a running reconfirmation campaign and rejects a second cancel", async () => {
+    const database = sqliteDatabase();
+    await seedAdmin(database);
+    await publishList(database, "monthly", "newsletter_subscriber");
+    const app = createApp({ verifier: async () => identity("root") });
+    const preview = await request(
+      app,
+      database,
+      "POST",
+      "/v1/admin/communications/reconfirmation-campaigns",
+      {
+        action: "preview",
+        selection: {
+          source: "all",
+          targetLists: [{
+            listCollection: "communication_lists",
+            listId: "monthly",
+          }],
+        },
+      },
+    );
+    expect(preview.status).toBe(200);
+    const previewBody = await preview.json() as { id: string };
+    const execute = await request(
+      app,
+      database,
+      "POST",
+      "/v1/admin/communications/reconfirmation-campaigns",
+      { action: "execute", previewId: previewBody.id },
+    );
+    expect(execute.status).toBe(202);
+    await expect(execute.json()).resolves.toMatchObject({
+      id: previewBody.id,
+      status: "running",
+    });
+
+    const cancelled = await request(
+      app,
+      database,
+      "POST",
+      `/v1/admin/communications/reconfirmation-campaigns/${previewBody.id}/cancel`,
+    );
+    expect(cancelled.status).toBe(200);
+    await expect(cancelled.json()).resolves.toMatchObject({
+      id: previewBody.id,
+      status: "cancelled",
+    });
+    expect(await database.prepare(
+      `SELECT status FROM communication_reconfirmation_campaign WHERE id = ?`,
+    ).bind(previewBody.id).first()).toEqual({ status: "cancelled" });
+    expect(await database.prepare(
+      `SELECT COUNT(*) AS count
+       FROM communication_reconfirmation_campaign_person
+       WHERE campaignId = ?`,
+    ).bind(previewBody.id).first()).toEqual({ count: 0 });
+    expect(await database.prepare(
+      "SELECT COUNT(*) AS count FROM person_action",
+    ).first()).toEqual({ count: 0 });
+    expect(await database.prepare(
+      "SELECT COUNT(*) AS count FROM person_email_outbox",
+    ).first()).toEqual({ count: 0 });
+    const audit = await database.prepare(
+      `SELECT detailsJson FROM admin_audit
+       WHERE action = 'communication_reconfirmation_campaign_cancelled'`,
+    ).first<{ detailsJson: string }>();
+    expect(JSON.parse(audit!.detailsJson)).toMatchObject({
+      campaignId: previewBody.id,
+    });
+
+    const secondCancel = await request(
+      app,
+      database,
+      "POST",
+      `/v1/admin/communications/reconfirmation-campaigns/${previewBody.id}/cancel`,
+    );
+    expect(secondCancel.status).toBe(409);
+  });
+
+  it("cancellation wins when it occurs during outbox dispatch", async () => {
+    const database = sqliteDatabase();
+    await seedAdmin(database);
+    await publishList(database, "monthly", "newsletter_subscriber");
+    await database.prepare(
+      `INSERT INTO person (
+         id, issuer, tenantId, displayName, status, attributesJson, source,
+         createdAt, updatedAt
+       ) VALUES ('dispatch-race-person', ?, ?, 'Dispatch Race', 'active', '{}',
+         'test', ?, ?)`,
+    ).bind(issuer, tenantId, now, now).run();
+    await database.prepare(
+      `INSERT INTO person_email (
+         id, issuer, personId, email, emailDigest, status, verifiedAt,
+         source, createdAt, updatedAt
+       ) VALUES ('dispatch-race-email', ?, 'dispatch-race-person',
+         'dispatch-race@example.com', 'dispatch-race-digest', 'verified',
+         ?, 'test', ?, ?)`,
+    ).bind(issuer, now, now, now).run();
+    await database.prepare(
+      `INSERT INTO person_relationship (
+         id, issuer, personId, relationType, entityCollection, entityId,
+         status, attributesJson, source, createdAt, updatedAt
+       ) VALUES ('dispatch-race-relationship', ?, 'dispatch-race-person',
+         'newsletter_subscriber', 'communication_lists', 'monthly',
+         'candidate', '{}', 'test', ?, ?)`,
+    ).bind(issuer, now, now).run();
+    await database.prepare(
+      `INSERT INTO person_evidence (
+         id, issuer, tenantId, personId, provider, externalObjectId,
+         listCollection, listId, relationshipId, evidenceKind,
+         observedValueJson, observedAt, importedBy, fingerprint, confidence,
+         reviewStatus, matchBasis, createdAt
+       ) VALUES ('dispatch-race-evidence', ?, ?, 'dispatch-race-person',
+         'hubspot', 'dispatch-race-contact', 'communication_lists', 'monthly',
+         'dispatch-race-relationship', 'hubspot_communication_status',
+         '\"subscribed\"', ?, 'root', 'dispatch-race-fingerprint', 100,
+         'matched', 'reviewed_person_mapping', ?)`,
+    ).bind(issuer, tenantId, now, now).run();
+
+    const app = createApp({ verifier: async () => identity("root") });
+    const preview = await request(
+      app,
+      database,
+      "POST",
+      "/v1/admin/communications/reconfirmation-campaigns",
+      {
+        action: "preview",
+        selection: {
+          source: "all",
+          targetLists: [{
+            listCollection: "communication_lists",
+            listId: "monthly",
+          }],
+        },
+      },
+    );
+    expect(preview.status).toBe(200);
+    const previewBody = await preview.json() as { id: string };
+    const execute = await request(
+      app,
+      database,
+      "POST",
+      "/v1/admin/communications/reconfirmation-campaigns",
+      { action: "execute", previewId: previewBody.id },
+    );
+    expect(execute.status).toBe(202);
+
+    let cancellationStatus = 0;
+    const dispatchPersonEmail = vi.fn(async () => {
+      const cancelled = await request(
+        app,
+        database,
+        "POST",
+        `/v1/admin/communications/reconfirmation-campaigns/${previewBody.id}/cancel`,
+      );
+      cancellationStatus = cancelled.status;
+      return {};
+    });
+    await processCommunicationCampaignBatch(
+      environment(database) as unknown as AppBindings,
+      { dispatchEmail: dispatchPersonEmail },
+    );
+    expect(cancellationStatus).toBe(200);
+    expect(dispatchPersonEmail).toHaveBeenCalledTimes(1);
+    expect(await database.prepare(
+      `SELECT status FROM communication_reconfirmation_campaign WHERE id = ?`,
+    ).bind(previewBody.id).first()).toEqual({ status: "cancelled" });
+    expect(await database.prepare(
+      `SELECT COUNT(*) AS count FROM person_action
+       WHERE campaignId = ? AND cancelledAt IS NULL`,
+    ).bind(previewBody.id).first()).toEqual({ count: 0 });
+    expect(await database.prepare(
+      `SELECT state FROM person_email_outbox
+       WHERE actionId IN (
+         SELECT id FROM person_action WHERE campaignId = ?
+       )`,
+    ).bind(previewBody.id).first()).toEqual({ state: "handed_off" });
+  });
+
+  it("does not create campaign work after cancellation wins the race", async () => {
+    const database = sqliteDatabase();
+    await seedAdmin(database);
+    await publishList(database, "monthly", "newsletter_subscriber");
+    await database.prepare(
+      `INSERT INTO person (
+         id, issuer, tenantId, displayName, status, attributesJson, source,
+         createdAt, updatedAt
+       ) VALUES ('race-person', ?, ?, 'Race', 'active', '{}',
+         'test', ?, ?)`,
+    ).bind(issuer, tenantId, now, now).run();
+    await database.prepare(
+      `INSERT INTO person_email (
+         id, issuer, personId, email, emailDigest, status, verifiedAt,
+         source, createdAt, updatedAt
+       ) VALUES ('race-email', ?, 'race-person', 'race@example.com',
+         'race-digest', 'verified', ?, 'test', ?, ?)`,
+    ).bind(issuer, now, now, now).run();
+    await database.prepare(
+      `INSERT INTO person_relationship (
+         id, issuer, personId, relationType, entityCollection, entityId,
+         status, attributesJson, source, createdAt, updatedAt
+       ) VALUES ('race-relationship', ?, 'race-person',
+         'newsletter_subscriber', 'communication_lists', 'monthly',
+         'candidate', '{}', 'test', ?, ?)`,
+    ).bind(issuer, now, now).run();
+    await database.prepare(
+      `INSERT INTO person_evidence (
+         id, issuer, tenantId, personId, provider, externalObjectId,
+         listCollection, listId, relationshipId, evidenceKind,
+         observedValueJson, observedAt, importedBy, fingerprint, confidence,
+         reviewStatus, matchBasis, createdAt
+       ) VALUES ('race-evidence', ?, ?, 'race-person', 'hubspot',
+         'race-contact', 'communication_lists', 'monthly',
+         'race-relationship', 'hubspot_communication_status',
+         '\"subscribed\"', ?, 'root', 'race-fingerprint', 100,
+         'matched', 'reviewed_person_mapping', ?)`,
+    ).bind(issuer, tenantId, now, now).run();
+
+    const app = createApp({ verifier: async () => identity("root") });
+    const selection = {
+      source: "all",
+      targetLists: [{
+        listCollection: "communication_lists",
+        listId: "monthly",
+      }],
+    };
+    const preview = await request(
+      app,
+      database,
+      "POST",
+      "/v1/admin/communications/reconfirmation-campaigns",
+      { action: "preview", selection },
+    );
+    expect(preview.status).toBe(200);
+    const previewBody = await preview.json() as { id: string };
+    const execute = await request(
+      app,
+      database,
+      "POST",
+      "/v1/admin/communications/reconfirmation-campaigns",
+      { action: "execute", previewId: previewBody.id },
+    );
+    expect(execute.status).toBe(202);
+    const cancelled = await request(
+      app,
+      database,
+      "POST",
+      `/v1/admin/communications/reconfirmation-campaigns/${previewBody.id}/cancel`,
+    );
+    expect(cancelled.status).toBe(200);
+
+    const processed = await processCommunicationCampaignBatch(
+      environment(database) as unknown as AppBindings,
+      { dispatchEmail: vi.fn(async () => ({})) },
+    );
+    expect(processed).toEqual({ processed: 0 });
+    expect(await database.prepare(
+      "SELECT COUNT(*) AS count FROM person_action",
+    ).first()).toEqual({ count: 0 });
+    expect(await database.prepare(
+      "SELECT COUNT(*) AS count FROM person_email_outbox",
+    ).first()).toEqual({ count: 0 });
+    expect(await database.prepare(
+      `SELECT status FROM person_relationship WHERE id = 'race-relationship'`,
+    ).first()).toEqual({ status: "candidate" });
+  });
+
+  it("rejects retry of an expired running campaign before the sweep", async () => {
+    const database = sqliteDatabase();
+    await seedAdmin(database);
+    await publishList(database, "monthly", "newsletter_subscriber");
+    const app = createApp({ verifier: async () => identity("root") });
+    const preview = await request(
+      app,
+      database,
+      "POST",
+      "/v1/admin/communications/reconfirmation-campaigns",
+      {
+        action: "preview",
+        selection: {
+          source: "all",
+          targetLists: [{
+            listCollection: "communication_lists",
+            listId: "monthly",
+          }],
+        },
+      },
+    );
+    expect(preview.status).toBe(200);
+    const previewBody = await preview.json() as { id: string };
+    await database.prepare(
+      `UPDATE communication_reconfirmation_campaign
+       SET status = 'running', expiresAt = '2000-01-01T00:00:00.000Z',
+           updatedAt = ?
+       WHERE id = ?`,
+    ).bind(now, previewBody.id).run();
+    const retried = await request(
+      app,
+      database,
+      "POST",
+      `/v1/admin/communications/reconfirmation-campaigns/${previewBody.id}/retry`,
+    );
+    expect(retried.status).toBe(409);
+  });
+
+  it("rejects cancellation of an expired campaign even before the sweep", async () => {
+    const database = sqliteDatabase();
+    await seedAdmin(database);
+    await publishList(database, "monthly", "newsletter_subscriber");
+    const app = createApp({ verifier: async () => identity("root") });
+    const preview = await request(
+      app,
+      database,
+      "POST",
+      "/v1/admin/communications/reconfirmation-campaigns",
+      {
+        action: "preview",
+        selection: {
+          source: "all",
+          targetLists: [{
+            listCollection: "communication_lists",
+            listId: "monthly",
+          }],
+        },
+      },
+    );
+    expect(preview.status).toBe(200);
+    const previewBody = await preview.json() as { id: string };
+    await database.prepare(
+      `UPDATE communication_reconfirmation_campaign
+       SET expiresAt = '2000-01-01T00:00:00.000Z', updatedAt = ?
+       WHERE id = ?`,
+    ).bind(now, previewBody.id).run();
+    const cancelled = await request(
+      app,
+      database,
+      "POST",
+      `/v1/admin/communications/reconfirmation-campaigns/${previewBody.id}/cancel`,
+    );
+    expect(cancelled.status).toBe(409);
+    expect(await database.prepare(
+      `SELECT status FROM communication_reconfirmation_campaign WHERE id = ?`,
+    ).bind(previewBody.id).first()).toEqual({ status: "preview" });
+  });
 });

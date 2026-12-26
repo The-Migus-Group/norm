@@ -69,7 +69,9 @@ than restoring payload-based writes.
 Provider data is submitted to the provider-neutral evidence-import endpoint
 with a provider name, batch key, and normalized list facts. A reviewed canonical
 `personId` is accepted only by a tenant administrator and audited as a reviewed
-mapping. Exact trusted identifiers, provider IDs, and unique verified email
+mapping. A prepared `personId` without identity hints must include a coded
+`matchReason`; a bare `personId` with no hint or reason is rejected and writes
+nothing. Exact trusted identifiers, provider IDs, and unique verified email
 ownership can resolve automatically; unverified or ambiguous email proposals do
 not. The HubSpot adapter accepts the 0.17 contact shape and retains its
 compatibility response. Norm does not need or retain HubSpot credentials.

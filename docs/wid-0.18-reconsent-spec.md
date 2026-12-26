@@ -524,7 +524,7 @@ type CommunicationEvidenceRecord = {
   externalObjectId?: string;
   personId?: string;
   identityHints?: CommunicationEvidenceIdentifier[];
-  matchReason?: string;
+  matchReason?: string; // coded reviewed-mapping reason
   email?: string;
   displayName?: string;
   observedAt: string;
@@ -571,6 +571,9 @@ For each evidence record, resolve the canonical person in this order:
      identity hints, or the operation is explicitly recorded as a
      tenant-admin reviewed mapping; and
    - no conflicting unique identifier exists.
+   - if the mapping has no identity hints, `matchReason` is required and must
+     be a coded slug. A bare `personId` without hints or a reason is rejected
+     before any evidence or email row is written.
 2. **Trusted identifier:** exact active `namespace + externalId` match.
 3. **Existing provider identifier:** exact `provider + externalObjectId`.
 4. **Exact verified email:** only when exactly one active owner exists.
@@ -779,6 +782,19 @@ next-retry status. Do not expose recipient tokens.
 
 Add a retry endpoint that retries only transient failure rows, with no
 duplicate action while an unexpired action is live.
+
+Add a tenant-admin-only cancellation endpoint:
+
+```text
+POST /v1/admin/communications/reconfirmation-campaigns/:campaignId/cancel
+```
+
+Cancellation is allowed only while the campaign is `preview` or `running`.
+It atomically changes the campaign to `cancelled`, revokes only unconsumed
+actions for that campaign, parks pending and in-flight emails, and moves every
+unfinished person row to `cancelled`. A completed, failed, expired or already
+cancelled campaign returns `campaign_conflict`. A replayed cancellation does
+not mutate actions or emails.
 
 ## 4. Explicit multi-list confirmation
 

@@ -220,6 +220,18 @@ export function registerCommunicationCampaignRoutes(
         return campaignError(c, error);
       }
     });
+    app.post(`${path}/:campaignId/cancel`, async (c) => {
+      await requireCampaignTenant(c, dependencies);
+      try {
+        return c.json(
+          await cancelReconfirmationCampaign(c, c.req.param("campaignId")),
+          200,
+          { "Cache-Control": "no-store" },
+        );
+      } catch (error) {
+        return campaignError(c, error);
+      }
+    });
   }
 }
 
@@ -328,12 +340,120 @@ export async function executeReconfirmationCampaign(
   return readReconfirmationCampaign(c, previewId);
 }
 
+export async function cancelReconfirmationCampaign(
+  c: CampaignContext,
+  campaignId: string,
+): Promise<ReconfirmationCampaign> {
+  const row = await readCampaignRow(c, campaignId);
+  if (
+    row.status !== "preview" &&
+    row.status !== "running"
+  ) {
+    throw new CampaignConflictError();
+  }
+  if (Date.parse(row.expiresAt) <= Date.now()) {
+    throw new CampaignConflictError();
+  }
+  const now = new Date().toISOString();
+  // The status change must win before any cleanup follows, so a request that
+  // raced a cancellation, an expiry or a completion stops nothing. Each
+  // cleanup statement therefore acts only when the campaign is now cancelled.
+  const [campaign, actions, outbox, people] = await c.env.APP_DB.batch([
+    c.env.APP_DB.prepare(
+      `UPDATE communication_reconfirmation_campaign
+       SET status = 'cancelled', completedAt = ?, updatedAt = ?
+       WHERE issuer = ? AND tenantId = ? AND id = ?
+         AND status IN ('preview', 'running')
+         AND expiresAt > ?`,
+    ).bind(
+      now,
+      now,
+      c.env.IDP_ISSUER,
+      requiredTenantId(c.env),
+      campaignId,
+      now,
+    ),
+    // An action the person already used is history and is kept. One still
+    // outstanding is revoked, so its signed link stops working.
+    c.env.APP_DB.prepare(
+      `UPDATE person_action
+       SET cancelledAt = ?
+       WHERE issuer = ? AND campaignId = ?
+         AND consumedAt IS NULL AND cancelledAt IS NULL
+         AND EXISTS (
+           SELECT 1 FROM communication_reconfirmation_campaign
+           WHERE issuer = person_action.issuer
+             AND id = person_action.campaignId AND status = 'cancelled'
+         )`,
+    ).bind(now, c.env.IDP_ISSUER, campaignId),
+    c.env.APP_DB.prepare(
+      `UPDATE person_email_outbox
+       SET state = 'handed_off', lastError = 'campaign_cancelled',
+           leaseUntil = NULL, updatedAt = ?
+       WHERE issuer = ? AND state IN ('pending', 'sending')
+         AND actionId IN (
+           SELECT id FROM person_action
+           WHERE issuer = ? AND campaignId = ? AND cancelledAt = ?
+             AND EXISTS (
+               SELECT 1 FROM communication_reconfirmation_campaign
+               WHERE issuer = person_action.issuer
+                 AND id = person_action.campaignId AND status = 'cancelled'
+             )
+         )`,
+    ).bind(
+      now,
+      c.env.IDP_ISSUER,
+      c.env.IDP_ISSUER,
+      campaignId,
+      now,
+    ),
+    c.env.APP_DB.prepare(
+      `UPDATE communication_reconfirmation_campaign_person
+       SET state = 'cancelled', completedAt = ?, updatedAt = ?
+       WHERE issuer = ? AND tenantId = ? AND campaignId = ?
+         AND state IN (
+           'previewed', 'queued', 'handoff_pending', 'handed_off',
+           'failed_transient'
+         )
+         AND EXISTS (
+           SELECT 1 FROM communication_reconfirmation_campaign
+           WHERE issuer = communication_reconfirmation_campaign_person.issuer
+             AND id = communication_reconfirmation_campaign_person.campaignId
+             AND status = 'cancelled'
+         )`,
+    ).bind(
+      now,
+      now,
+      c.env.IDP_ISSUER,
+      requiredTenantId(c.env),
+      campaignId,
+    ),
+  ]);
+  if (campaign.meta.changes !== 1) throw new CampaignConflictError();
+  await auditCampaignOperation(
+    c,
+    "communication_reconfirmation_campaign_cancelled",
+    {
+      campaignId,
+      outstandingActionsRevoked: actions.meta.changes,
+      pendingEmailsStopped: outbox.meta.changes,
+      peopleReleased: people.meta.changes,
+    },
+  );
+  return readReconfirmationCampaign(c, campaignId);
+}
+
 export async function retryReconfirmationCampaign(
   c: CampaignContext,
   campaignId: string,
 ): Promise<ReconfirmationCampaign> {
   const campaign = await readReconfirmationCampaign(c, campaignId);
-  if (campaign.status !== "running") throw new CampaignConflictError();
+  if (
+    campaign.status !== "running" ||
+    Date.parse(campaign.expiresAt) <= Date.now()
+  ) {
+    throw new CampaignConflictError();
+  }
   const now = new Date().toISOString();
   const [newActions, existingActions] = await c.env.APP_DB.batch([
     c.env.APP_DB.prepare(
@@ -342,11 +462,20 @@ export async function retryReconfirmationCampaign(
          updatedAt = ?
      WHERE issuer = ? AND tenantId = ? AND campaignId = ?
        AND state = 'failed_transient'
-       AND actionId IS NULL`).bind(
+       AND actionId IS NULL
+       AND EXISTS (
+         SELECT 1 FROM communication_reconfirmation_campaign
+         WHERE issuer = ? AND tenantId = ? AND id = ?
+           AND status = 'running' AND expiresAt > ?
+       )`).bind(
     now,
     c.env.IDP_ISSUER,
     requiredTenantId(c.env),
     campaignId,
+    c.env.IDP_ISSUER,
+    requiredTenantId(c.env),
+    campaignId,
+    now,
   ),
     c.env.APP_DB.prepare(
       `UPDATE person_email_outbox
@@ -364,11 +493,20 @@ export async function retryReconfirmationCampaign(
              AND person.actionId IS NOT NULL
              AND action.consumedAt IS NULL AND action.cancelledAt IS NULL
              AND action.expiresAt > ?
+         )
+         AND EXISTS (
+            SELECT 1 FROM communication_reconfirmation_campaign
+            WHERE issuer = ? AND tenantId = ? AND id = ?
+              AND status = 'running' AND expiresAt > ?
          )`,
     ).bind(
       Date.now(),
       now,
       c.env.IDP_ISSUER,
+      c.env.IDP_ISSUER,
+      requiredTenantId(c.env),
+      campaignId,
+      now,
       c.env.IDP_ISSUER,
       requiredTenantId(c.env),
       campaignId,
@@ -384,6 +522,11 @@ export async function retryReconfirmationCampaign(
          AND state = 'failed_transient' AND actionId IN (
            SELECT actionId FROM person_email_outbox
            WHERE issuer = ? AND state = 'pending' AND updatedAt = ?
+         )
+         AND EXISTS (
+           SELECT 1 FROM communication_reconfirmation_campaign
+           WHERE issuer = ? AND tenantId = ? AND id = ?
+             AND status = 'running' AND expiresAt > ?
          )`,
     ).bind(
       now,
@@ -391,6 +534,10 @@ export async function retryReconfirmationCampaign(
       requiredTenantId(c.env),
       campaignId,
       c.env.IDP_ISSUER,
+      now,
+      c.env.IDP_ISSUER,
+      requiredTenantId(c.env),
+      campaignId,
       now,
     ).run();
   }
@@ -841,9 +988,18 @@ async function processCampaignPeople(
      WHERE issuer = ? AND tenantId = ? AND campaignId = ?
        AND state = 'queued' AND actionId IS NULL
        AND (nextRetryAt IS NULL OR nextRetryAt <= ?)
+       AND EXISTS (
+         SELECT 1 FROM communication_reconfirmation_campaign
+         WHERE issuer = ? AND tenantId = ? AND id = ?
+           AND status = 'running' AND expiresAt > ?
+       )
      ORDER BY id
      LIMIT ?`,
   ).bind(
+    env.IDP_ISSUER,
+    campaignSelectionTenant(campaign),
+    campaign.id,
+    new Date().toISOString(),
     env.IDP_ISSUER,
     campaignSelectionTenant(campaign),
     campaign.id,
@@ -908,7 +1064,12 @@ async function queueCampaignPerson(
     `INSERT INTO communication_reconfirmation_campaign_person (
        id, campaignId, issuer, tenantId, personId, relationshipIdsJson,
        targetListsJson, state, attemptCount, createdAt, updatedAt
-     ) VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', 0, ?, ?)
+     ) SELECT ?, ?, ?, ?, ?, ?, ?, 'queued', 0, ?, ?
+     WHERE EXISTS (
+       SELECT 1 FROM communication_reconfirmation_campaign
+       WHERE issuer = ? AND tenantId = ? AND id = ?
+         AND status = 'running' AND expiresAt > ?
+     )
      ON CONFLICT(campaignId, personId) DO NOTHING`,
   ).bind(
     crypto.randomUUID(),
@@ -920,6 +1081,10 @@ async function queueCampaignPerson(
     JSON.stringify(person.targetLists),
     now,
     now,
+    env.IDP_ISSUER,
+    campaignSelectionTenant(campaign),
+    campaign.id,
+    new Date().toISOString(),
   ).run();
   return inserted.meta.changes === 1;
 }
@@ -951,8 +1116,13 @@ async function createCampaignAction(
       `INSERT INTO person_action (
          id, issuer, personId, personEmailId, relationshipId, campaignId,
          purpose, targetStatus, payloadJson, expiresAt, createdAt
-       ) VALUES (?, ?, ?, ?, NULL, ?, 'confirm_communication_preferences',
-         NULL, ?, ?, ?)`,
+       ) SELECT ?, ?, ?, ?, NULL, ?, 'confirm_communication_preferences',
+         NULL, ?, ?, ?
+       WHERE EXISTS (
+         SELECT 1 FROM communication_reconfirmation_campaign
+         WHERE issuer = ? AND tenantId = ? AND id = ?
+           AND status = 'running' AND expiresAt > ?
+       )`,
     ).bind(
       actionId,
       env.IDP_ISSUER,
@@ -967,12 +1137,21 @@ async function createCampaignAction(
       }),
       actionExpiry,
       now,
+      env.IDP_ISSUER,
+      campaignSelectionTenant(campaign),
+      campaign.id,
+      now,
     ),
     env.APP_DB.prepare(
       `INSERT INTO person_email_outbox (
          id, issuer, actionId, recipientEmail, state, attemptCount,
          nextAttemptAt, createdAt, updatedAt
-       ) VALUES (?, ?, ?, ?, 'pending', 0, ?, ?, ?)`,
+       ) SELECT ?, ?, ?, ?, 'pending', 0, ?, ?, ?
+       WHERE EXISTS (
+         SELECT 1 FROM communication_reconfirmation_campaign
+         WHERE issuer = ? AND tenantId = ? AND id = ?
+           AND status = 'running' AND expiresAt > ?
+       )`,
     ).bind(
       crypto.randomUUID(),
       env.IDP_ISSUER,
@@ -981,18 +1160,31 @@ async function createCampaignAction(
       Date.now(),
       now,
       now,
+      env.IDP_ISSUER,
+      campaignSelectionTenant(campaign),
+      campaign.id,
+      now,
     ),
     ...person.relationshipIds.map((relationshipId) =>
       env.APP_DB.prepare(
         `UPDATE person_relationship
          SET status = 'pending', version = version + 1, updatedAt = ?
          WHERE issuer = ? AND id = ? AND personId = ?
-           AND status = 'candidate' AND supersededById IS NULL`,
+           AND status = 'candidate' AND supersededById IS NULL
+           AND EXISTS (
+             SELECT 1 FROM communication_reconfirmation_campaign
+             WHERE issuer = ? AND tenantId = ? AND id = ?
+               AND status = 'running' AND expiresAt > ?
+           )`,
       ).bind(
         now,
         env.IDP_ISSUER,
         relationshipId,
         person.personId,
+        env.IDP_ISSUER,
+        campaignSelectionTenant(campaign),
+        campaign.id,
+        now,
       )
     ),
     env.APP_DB.prepare(
@@ -1000,7 +1192,12 @@ async function createCampaignAction(
        SET state = 'handoff_pending', actionId = ?, attemptCount =
          attemptCount + 1, updatedAt = ?
        WHERE issuer = ? AND tenantId = ? AND campaignId = ? AND personId = ?
-         AND state = 'queued'`,
+         AND state = 'queued'
+         AND EXISTS (
+           SELECT 1 FROM communication_reconfirmation_campaign
+           WHERE issuer = ? AND tenantId = ? AND id = ?
+             AND status = 'running' AND expiresAt > ?
+         )`,
     ).bind(
       actionId,
       now,
@@ -1008,9 +1205,17 @@ async function createCampaignAction(
       campaignSelectionTenant(campaign),
       campaign.id,
       person.personId,
+      env.IDP_ISSUER,
+      campaignSelectionTenant(campaign),
+      campaign.id,
+      now,
     ),
   ]);
-  if (inserted[0]?.meta.changes !== 1) {
+  if (
+    inserted[0]?.meta.changes !== 1 ||
+    inserted[1]?.meta.changes !== 1 ||
+    inserted[2 + person.relationshipIds.length]?.meta.changes !== 1
+  ) {
     await markCampaignPerson(
       env,
       campaign,
@@ -1158,7 +1363,12 @@ async function markCampaignPerson(
          nextRetryAt = CASE WHEN ? = 'failed_transient'
            THEN ? ELSE NULL END,
          updatedAt = ?
-     WHERE issuer = ? AND tenantId = ? AND campaignId = ? AND personId = ?`,
+     WHERE issuer = ? AND tenantId = ? AND campaignId = ? AND personId = ?
+       AND EXISTS (
+         SELECT 1 FROM communication_reconfirmation_campaign
+         WHERE issuer = ? AND tenantId = ? AND id = ?
+           AND status = 'running' AND expiresAt > ?
+       )`,
   ).bind(
     state,
     failureClass,
@@ -1170,6 +1380,10 @@ async function markCampaignPerson(
     campaignSelectionTenant(campaign),
     campaign.id,
     personId,
+    env.IDP_ISSUER,
+    campaignSelectionTenant(campaign),
+    campaign.id,
+    now,
   ).run();
 }
 
@@ -1202,16 +1416,40 @@ async function reconcileCampaignOutbox(
          AND actionId IN (
            SELECT actionId FROM person_email_outbox
            WHERE state = 'pending' AND attemptCount > 0
+         )
+         AND EXISTS (
+           SELECT 1 FROM communication_reconfirmation_campaign
+           WHERE issuer = ? AND tenantId = ? AND id = ?
+             AND status = 'running' AND expiresAt > ?
          )`,
-    ).bind(now, campaignId),
+    ).bind(
+      now,
+      campaignId,
+      env.IDP_ISSUER,
+      requiredTenantId(env),
+      campaignId,
+      now,
+    ),
     env.APP_DB.prepare(
       `UPDATE communication_reconfirmation_campaign_person
        SET state = 'handed_off', updatedAt = ?
        WHERE campaignId = ? AND actionId IN (
          SELECT actionId FROM person_email_outbox
          WHERE state = 'handed_off'
-       ) AND state IN ('handoff_pending', 'failed_transient')`,
-    ).bind(now, campaignId),
+       ) AND state IN ('handoff_pending', 'failed_transient')
+          AND EXISTS (
+            SELECT 1 FROM communication_reconfirmation_campaign
+            WHERE issuer = ? AND tenantId = ? AND id = ?
+              AND status = 'running' AND expiresAt > ?
+          )`,
+    ).bind(
+      now,
+      campaignId,
+      env.IDP_ISSUER,
+      requiredTenantId(env),
+      campaignId,
+      now,
+    ),
     env.APP_DB.prepare(
       `UPDATE communication_reconfirmation_campaign_person
        SET state = 'failed_terminal', failureClass = 'outbox_terminal',
@@ -1219,8 +1457,21 @@ async function reconcileCampaignOutbox(
        WHERE campaignId = ? AND actionId IN (
          SELECT actionId FROM person_email_outbox
          WHERE state = 'failed'
-       ) AND state NOT IN ('confirmed', 'declined', 'failed_terminal')`,
-    ).bind(now, now, campaignId),
+       ) AND state NOT IN ('confirmed', 'declined', 'failed_terminal')
+         AND EXISTS (
+           SELECT 1 FROM communication_reconfirmation_campaign
+           WHERE issuer = ? AND tenantId = ? AND id = ?
+             AND status = 'running' AND expiresAt > ?
+         )`,
+    ).bind(
+      now,
+      now,
+      campaignId,
+      env.IDP_ISSUER,
+      requiredTenantId(env),
+      campaignId,
+      now,
+    ),
     env.APP_DB.prepare(
       `UPDATE communication_reconfirmation_campaign_person
        SET state = CASE
@@ -1243,8 +1494,21 @@ async function reconcileCampaignOutbox(
          WHERE state = 'handed_off' AND lastError IN (
            'suppressed', 'superseded', 'obsolete_action'
          )
-       ) AND state NOT IN ('confirmed', 'declined')`,
-    ).bind(now, now, campaignId),
+       ) AND state NOT IN ('confirmed', 'declined')
+         AND EXISTS (
+           SELECT 1 FROM communication_reconfirmation_campaign
+           WHERE issuer = ? AND tenantId = ? AND id = ?
+             AND status = 'running' AND expiresAt > ?
+         )`,
+    ).bind(
+      now,
+      now,
+      campaignId,
+      env.IDP_ISSUER,
+      requiredTenantId(env),
+      campaignId,
+      now,
+    ),
   ]);
 }
 
@@ -1269,6 +1533,7 @@ async function completeCampaignIfTerminal(
        completedAt = ?, updatedAt = ?
      WHERE issuer = ? AND tenantId = ? AND id = ?
        AND status = 'running'
+         AND expiresAt > ?
        AND json_array_length(snapshotJson) = (
          SELECT COUNT(*)
          FROM communication_reconfirmation_campaign_person
@@ -1289,6 +1554,7 @@ async function completeCampaignIfTerminal(
     env.IDP_ISSUER,
     campaignSelectionTenant(campaign),
     campaign.id,
+    now,
   ).run();
 }
 

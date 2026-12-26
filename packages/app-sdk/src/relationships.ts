@@ -903,6 +903,16 @@ export class RelationshipsClient {
     );
   }
 
+  adminCancelReconfirmationCampaign(
+    campaignId: string,
+  ): Promise<ReconfirmationCampaign> {
+    return this.api.post(
+      "/v1/admin/communications/reconfirmation-campaigns/" +
+        `${encodeURIComponent(campaignId)}/cancel`,
+      {},
+    );
+  }
+
   adminReconfirmation(
     jobId: string,
   ): Promise<CommunicationReconfirmationJob> {

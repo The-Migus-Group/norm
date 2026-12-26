@@ -51,7 +51,7 @@ D1 database. It is separate from the Norm IdP identity database.
 | `GET /v1/admin/communications/summary` | Delegate/tenant admin | read list, overlap, identity, email, evidence, and export summaries |
 | `GET /v1/admin/communications/reconciliation` | Delegate/tenant admin | page through masked reconciliation review details |
 | `POST/GET /v1/admin/communications/reconfirmations...` | Delegate preview/read; tenant-admin execute/retry | compatibility preview, execute, inspect, or retry reconfirmation |
-| `POST/GET /v1/admin/communications/reconfirmation-campaigns...` | Delegate preview/read; tenant-admin execute/retry | create immutable previews and process server-selected campaigns asynchronously |
+| `POST/GET /v1/admin/communications/reconfirmation-campaigns...` | Delegate preview/read; tenant-admin execute/retry/cancel | create immutable previews and process or cancel server-selected campaigns asynchronously |
 | `GET /v1/admin/communications/exports` | Delegate/tenant admin | export one active, verified recipient audience as HubSpot-compatible CSV JSON |
 | `POST /v1/admin/applications/:id` | Delegate/tenant admin | approve or reject |
 | `GET /v1/admin/audit` | Delegate/tenant admin | cursor-paginated audit records |
