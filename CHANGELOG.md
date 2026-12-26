@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.18.0](https://github.com/The-Migus-Group/norm/compare/v0.17.0...v0.18.0) (2026-12-26)
+
+
+### Features
+
+* prepare 0.18.0 reconfirmation release ([#29](https://github.com/The-Migus-Group/norm/issues/29)) ([0f642a0](https://github.com/The-Migus-Group/norm/commit/0f642a04c8a3d8ecd419a178f12b8e6c68b1dfe4))
+
 ## [0.17.0](https://github.com/The-Migus-Group/norm/compare/v0.16.0...v0.17.0) (2026-12-24)
 
 
