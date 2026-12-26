@@ -205,6 +205,16 @@ describe("RelationshipsClient", () => {
       { token: "legacy-token" },
       { auth: "none" },
     );
+    await client.confirmAction("campaign-token", [], "decline_all");
+    expect(api.post).toHaveBeenLastCalledWith(
+      "/v1/engagement/actions/confirm",
+      {
+        token: "campaign-token",
+        selectedRelationshipIds: [],
+        selectionIntent: "decline_all",
+      },
+      { auth: "none" },
+    );
     await client.previewAction("token");
     expect(api.post).toHaveBeenLastCalledWith(
       "/v1/engagement/actions/preview",
@@ -231,6 +241,27 @@ describe("RelationshipsClient", () => {
     expect(api.get).toHaveBeenLastCalledWith(
       "/v1/admin/evidence-imports/job-1",
     );
+    const communicationEvidence = {
+      provider: "hubspot",
+      sourceReference: "prepared-snapshot",
+      batchKey: "batch-1",
+      records: [{
+        provider: "hubspot",
+        personId: "person-1",
+        email: "candidate@example.com",
+        observedAt: "2026-12-01T00:00:00.000Z",
+        listEvidence: [{
+          targetList: reference,
+          status: "subscribed" as const,
+          observedAt: "2026-12-01T00:00:00.000Z",
+        }],
+      }],
+    };
+    await client.adminImportCommunicationEvidence(communicationEvidence);
+    expect(api.post).toHaveBeenLastCalledWith(
+      "/v1/admin/communication-evidence-imports",
+      communicationEvidence,
+    );
     await client.adminReviewEvidence("evidence-1", {
       personId: "person-1",
       decision: "matched",
@@ -241,6 +272,20 @@ describe("RelationshipsClient", () => {
     );
     await client.adminCommunicationCandidates({ source: "hubspot" });
     await client.adminCommunicationSuppressions({ source: "hubspot" });
+    await client.adminCommunicationSummary([reference], "hubspot");
+    expect(api.get).toHaveBeenLastCalledWith(
+      "/v1/admin/communications/summary" +
+        `?targetLists=${encodeURIComponent(JSON.stringify([reference]))}` +
+        "&source=hubspot",
+    );
+    await client.adminCommunicationReconciliation({ source: "hubspot" });
+    expect(api.get).toHaveBeenLastCalledWith(
+      "/v1/admin/communications/reconciliation?source=hubspot",
+    );
+    await client.adminEvidenceImports({ source: "hubspot" });
+    expect(api.get).toHaveBeenLastCalledWith(
+      "/v1/admin/evidence-imports?source=hubspot",
+    );
 
     await client.adminPreviewReconfirmation(["person-1"], [reference]);
     expect(api.post).toHaveBeenLastCalledWith(
@@ -264,6 +309,34 @@ describe("RelationshipsClient", () => {
     await client.adminRetryReconfirmation("job-1");
     expect(api.post).toHaveBeenLastCalledWith(
       "/v1/admin/communications/reconfirmations/job-1/retry",
+      {},
+    );
+    const campaignSelection = {
+      source: "hubspot",
+      targetLists: [reference],
+    };
+    await client.adminPreviewReconfirmationCampaign(campaignSelection);
+    expect(api.post).toHaveBeenLastCalledWith(
+      "/v1/admin/communications/reconfirmation-campaigns",
+      { action: "preview", selection: campaignSelection },
+    );
+    await client.adminExecuteReconfirmationCampaign("campaign-1");
+    expect(api.post).toHaveBeenLastCalledWith(
+      "/v1/admin/communications/reconfirmation-campaigns",
+      { action: "execute", previewId: "campaign-1" },
+    );
+    await client.adminReconfirmationCampaign("campaign-1");
+    expect(api.get).toHaveBeenLastCalledWith(
+      "/v1/admin/communications/reconfirmation-campaigns/campaign-1",
+    );
+    await client.adminRetryReconfirmationCampaign("campaign-1");
+    expect(api.post).toHaveBeenLastCalledWith(
+      "/v1/admin/communications/reconfirmation-campaigns/campaign-1/retry",
+      {},
+    );
+    await client.adminCancelReconfirmationCampaign("campaign-1");
+    expect(api.post).toHaveBeenLastCalledWith(
+      "/v1/admin/communications/reconfirmation-campaigns/campaign-1/cancel",
       {},
     );
 

@@ -155,7 +155,7 @@
       "file": "packages/member-api/src/people.ts",
       "rule": "max-lines-per-function",
       "metrics": [
-        160
+        158
       ]
     },
     {

@@ -217,6 +217,10 @@ export function renderPersonActionEmail(
   tenant: TenantBrand,
   input: PersonActionTemplateInput,
 ): MagicLinkEmail {
+  if (input.purpose === "confirm_communication_preferences") {
+    return renderCommunicationPreferencesActionEmail(tenant, input.url);
+  }
+
   const theme = emailTheme(tenant);
   const cancelling = input.purpose === "cancel_relationship";
   const newsletter = input.relationType === "newsletter_subscriber";
@@ -255,6 +259,52 @@ export function renderPersonActionEmail(
       "If you did not request this, you can ignore this email.",
       "",
       `This is a transactional ${label} notice from ${tenant.displayName}.`,
+    ].join("\n"),
+  };
+}
+
+function renderCommunicationPreferencesActionEmail(
+  tenant: TenantBrand,
+  url: string,
+): MagicLinkEmail {
+  const theme = emailTheme(tenant);
+  const heading = "Confirm your email preferences";
+  const intro =
+    `You can choose Monthly Newsletter and/or Sponsor Job Board emails from ${tenant.displayName}.`;
+  const unchanged =
+    "No communication preferences change until you confirm your choices.";
+  const privateLink =
+    "The private signed link in this email is the only confirmation mechanism, and it expires.";
+  const transactional =
+    "This is not marketing content. It is a transactional email to confirm your communication choices.";
+  const safeUrl = escapeEmailHtml(url);
+  const body = `
+        <h1 style="margin:0 0 16px;font-size:24px;color:${theme.palette.foreground};">${heading}</h1>
+        <p style="margin:0 0 16px;color:${theme.palette.foreground};">${escapeEmailHtml(intro)}</p>
+        <p style="margin:0 0 16px;color:${theme.palette.foreground};">${unchanged}</p>
+        ${renderEmailButton(safeUrl, "Review and confirm preferences", theme, true)}
+        <p style="margin:20px 0 0;color:${theme.palette.muted};font-size:14px;">${privateLink}</p>
+        <p style="margin:12px 0 0;color:${theme.palette.muted};font-size:14px;">${transactional}</p>`;
+  return {
+    subject: `${tenant.displayName}: confirm your email preferences`,
+    html: renderEmailShell(tenant, body, {
+      style: "branded",
+      footer: `This is a transactional communication-preference notice from ${tenant.displayName}.`,
+    }),
+    text: [
+      heading,
+      "",
+      intro,
+      "",
+      unchanged,
+      "",
+      url,
+      "",
+      privateLink,
+      "",
+      transactional,
+      "",
+      `This is a transactional communication-preference notice from ${tenant.displayName}.`,
     ].join("\n"),
   };
 }
