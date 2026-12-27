@@ -156,7 +156,7 @@ describe("RelationshipsClient", () => {
     );
   });
 
-  it("exposes generic communication and evidence workflows", async () => {
+  it("exposes generic communication and audience migration workflows", async () => {
     api.get.mockResolvedValue({});
     api.post.mockResolvedValue({});
     api.patch.mockResolvedValue({});
@@ -193,26 +193,10 @@ describe("RelationshipsClient", () => {
       "/v1/communications/me/communication_lists/jobs",
     );
 
-    await client.confirmAction("token", ["relationship-1"]);
+    await client.confirmAction("token");
     expect(api.post).toHaveBeenLastCalledWith(
       "/v1/engagement/actions/confirm",
-      { token: "token", selectedRelationshipIds: ["relationship-1"] },
-      { auth: "none" },
-    );
-    await client.confirmAction("legacy-token");
-    expect(api.post).toHaveBeenLastCalledWith(
-      "/v1/engagement/actions/confirm",
-      { token: "legacy-token" },
-      { auth: "none" },
-    );
-    await client.confirmAction("campaign-token", [], "decline_all");
-    expect(api.post).toHaveBeenLastCalledWith(
-      "/v1/engagement/actions/confirm",
-      {
-        token: "campaign-token",
-        selectedRelationshipIds: [],
-        selectionIntent: "decline_all",
-      },
+      { token: "token" },
       { auth: "none" },
     );
     await client.previewAction("token");
@@ -222,122 +206,51 @@ describe("RelationshipsClient", () => {
       { auth: "none" },
     );
 
-    await client.adminImportEvidence({
+    const migrationBatch = {
+      authority: {
+        kind: "approved_historical_migration" as const,
+        packageId: "frozen-package",
+        packageSha256: "a".repeat(64),
+        approvedBy: "operations-lead",
+        approvalReference: "approval-2026-12-01",
+      },
       provider: "hubspot",
-      sourceReference: "snapshot-1",
-      contacts: [{
-        externalObjectId: "contact-1",
-        email: "candidate@example.com",
-        observedAt: "2026-12-01T00:00:00.000Z",
-        targetLists: [reference],
-      }],
-    });
-    expect(api.post).toHaveBeenLastCalledWith(
-      "/v1/admin/evidence-imports",
-      expect.objectContaining({ provider: "hubspot" }),
-    );
-
-    await client.adminEvidenceImport("job-1");
-    expect(api.get).toHaveBeenLastCalledWith(
-      "/v1/admin/evidence-imports/job-1",
-    );
-    const communicationEvidence = {
-      provider: "hubspot",
-      sourceReference: "prepared-snapshot",
-      batchKey: "batch-1",
+      sourceReference: "hubspot-archive-2026-11",
+      batchKey: "newsletter-2026-12",
       records: [{
         provider: "hubspot",
-        personId: "person-1",
-        email: "candidate@example.com",
-        observedAt: "2026-12-01T00:00:00.000Z",
-        listEvidence: [{
-          targetList: reference,
-          status: "subscribed" as const,
-          observedAt: "2026-12-01T00:00:00.000Z",
+        email: "subscriber@example.com",
+        observedAt: "2026-11-01T00:00:00.000Z",
+        relationships: [{
+          listCollection: reference.listCollection,
+          listId: reference.listId,
+          status: "active" as const,
+          source: "silkstart_affirmative",
+          observedAt: "2026-11-01T00:00:00.000Z",
         }],
+        deliverability: {
+          status: "delivered" as const,
+          lastDeliveredAt: "2026-11-15T00:00:00.000Z",
+          observedAt: "2026-11-15T00:00:00.000Z",
+        },
+        globalUnsubscribed: false,
+        unmatchedCreate: true,
+        rawReference: "archive-row-1",
       }],
     };
-    await client.adminImportCommunicationEvidence(communicationEvidence);
+    await client.adminPreviewAudienceMigration(migrationBatch);
     expect(api.post).toHaveBeenLastCalledWith(
-      "/v1/admin/communication-evidence-imports",
-      communicationEvidence,
+      "/v1/admin/audience-migrations",
+      { action: "preview", batch: migrationBatch },
     );
-    await client.adminReviewEvidence("evidence-1", {
-      personId: "person-1",
-      decision: "matched",
-    });
-    expect(api.patch).toHaveBeenLastCalledWith(
-      "/v1/admin/evidence/evidence-1/review",
-      { personId: "person-1", decision: "matched" },
+    await client.adminApplyAudienceMigration("preview-1");
+    expect(api.post).toHaveBeenLastCalledWith(
+      "/v1/admin/audience-migrations",
+      { action: "apply", previewId: "preview-1" },
     );
-    await client.adminCommunicationCandidates({ source: "hubspot" });
-    await client.adminCommunicationSuppressions({ source: "hubspot" });
-    await client.adminCommunicationSummary([reference], "hubspot");
+    await client.adminAudienceMigrationJob("job-1");
     expect(api.get).toHaveBeenLastCalledWith(
-      "/v1/admin/communications/summary" +
-        `?targetLists=${encodeURIComponent(JSON.stringify([reference]))}` +
-        "&source=hubspot",
-    );
-    await client.adminCommunicationReconciliation({ source: "hubspot" });
-    expect(api.get).toHaveBeenLastCalledWith(
-      "/v1/admin/communications/reconciliation?source=hubspot",
-    );
-    await client.adminEvidenceImports({ source: "hubspot" });
-    expect(api.get).toHaveBeenLastCalledWith(
-      "/v1/admin/evidence-imports?source=hubspot",
-    );
-
-    await client.adminPreviewReconfirmation(["person-1"], [reference]);
-    expect(api.post).toHaveBeenLastCalledWith(
-      "/v1/admin/communications/reconfirmations",
-      {
-        action: "preview",
-        personIds: ["person-1"],
-        targetLists: [reference],
-      },
-    );
-
-    await client.adminExecuteReconfirmation("preview-1");
-    expect(api.post).toHaveBeenLastCalledWith(
-      "/v1/admin/communications/reconfirmations",
-      { action: "execute", previewJobId: "preview-1" },
-    );
-    await client.adminReconfirmation("job-1");
-    expect(api.get).toHaveBeenLastCalledWith(
-      "/v1/admin/communications/reconfirmations/job-1",
-    );
-    await client.adminRetryReconfirmation("job-1");
-    expect(api.post).toHaveBeenLastCalledWith(
-      "/v1/admin/communications/reconfirmations/job-1/retry",
-      {},
-    );
-    const campaignSelection = {
-      source: "hubspot",
-      targetLists: [reference],
-    };
-    await client.adminPreviewReconfirmationCampaign(campaignSelection);
-    expect(api.post).toHaveBeenLastCalledWith(
-      "/v1/admin/communications/reconfirmation-campaigns",
-      { action: "preview", selection: campaignSelection },
-    );
-    await client.adminExecuteReconfirmationCampaign("campaign-1");
-    expect(api.post).toHaveBeenLastCalledWith(
-      "/v1/admin/communications/reconfirmation-campaigns",
-      { action: "execute", previewId: "campaign-1" },
-    );
-    await client.adminReconfirmationCampaign("campaign-1");
-    expect(api.get).toHaveBeenLastCalledWith(
-      "/v1/admin/communications/reconfirmation-campaigns/campaign-1",
-    );
-    await client.adminRetryReconfirmationCampaign("campaign-1");
-    expect(api.post).toHaveBeenLastCalledWith(
-      "/v1/admin/communications/reconfirmation-campaigns/campaign-1/retry",
-      {},
-    );
-    await client.adminCancelReconfirmationCampaign("campaign-1");
-    expect(api.post).toHaveBeenLastCalledWith(
-      "/v1/admin/communications/reconfirmation-campaigns/campaign-1/cancel",
-      {},
+      "/v1/admin/audience-migrations/job-1",
     );
 
     await client.adminCommunicationExport(reference);

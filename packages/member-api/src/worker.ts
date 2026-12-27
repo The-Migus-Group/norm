@@ -92,7 +92,6 @@ import {
   registerCommunicationRoutes,
   requestCommunicationConfirmationForList,
 } from "./communications.js";
-import { processCommunicationCampaignBatch } from "./communication-campaigns.js";
 import {
   ensurePersonForContact,
   ensurePersonForIdentity,
@@ -2766,7 +2765,6 @@ export default {
     await env.APP_DB.prepare(
       "DELETE FROM dpop_replay WHERE expiresAt <= ?",
     ).bind(now.toISOString()).run();
-    await processCommunicationCampaignBatch(env);
     await flushEmailOutbox(env);
     await flushPersonEmailOutbox(env);
     await cleanupEmailOutbox(env.APP_DB, now);

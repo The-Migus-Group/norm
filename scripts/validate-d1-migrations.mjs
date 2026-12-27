@@ -9,6 +9,21 @@ const DANGEROUS_PATTERNS = [
   /\bTRUNCATE\s+(TABLE\b)?/iu,
 ];
 
+// Reviewed, hash-pinned migrations that are allowed to delete rows or drop
+// campaign-era objects. Each entry is an exact content hash, so any edit to
+// the file requires a fresh review.
+const APPROVED_CLEANUP_MIGRATIONS = new Map([
+  [
+    "packages/member-api/migrations/0016_authoritative_audience_migration.sql",
+    "e9ab795b124b9f7066b099c3c53b2e40c29b8e6ed6133fd720862d7dea938e78",
+  ],
+]);
+
+// Tables whose rows may be deleted only by the reviewed cleanup migrations.
+const APPROVED_DELETE_TARGETS = new Set([
+  "audience_migration_job",
+]);
+
 const APPROVED_TRIGGER_MIGRATIONS = new Map([
   [
     "packages/member-api/migrations/0004_application_approval_consent.sql",
@@ -55,6 +70,11 @@ const IMMUTABLE_MIGRATION_HASHES = new Map([
   ["packages/member-api/migrations/0009_contact_routing_membership_index.sql", "448be8a3e3914bd099d3a7e832a8345a52a864bf0645358c0e31bb98c7d04715"],
   ["packages/member-api/migrations/0010_application_approval_member_name.sql", "864a0f03f13ad60155da0b3c4acf9c2613c637247e961ef683bdb9e0ef64aafe"],
   ["packages/member-api/migrations/0011_people_relationships.sql", "0dd62ec95d17bcc892af4e0f1212ab16f54580c2b00d6acefd6bc772aa52d63d"],
+  ["packages/member-api/migrations/0012_newsletter_projection_repair.sql", "cc6abf75610a4dbb1cf8ded67e696190bbffac1eec7995d74c5fb66c05172b54"],
+  ["packages/member-api/migrations/0013_application_newsletter_intent.sql", "a7b142123cfbb1cf1f67d10160c9ebc2ebdeda278bfc978645c78372fbbf68e5"],
+  ["packages/member-api/migrations/0014_communication_evidence.sql", "4ac23642b3ccfd35fb816b71cf3d8208fbdcfe411f9ab8457eff60d5703809b5"],
+  ["packages/member-api/migrations/0015_reconfirmation_campaigns.sql", "92590c8b3c40d71b3848f89f82ed266a1db590d6ad24a9dbd92c32ee1604b190"],
+  ["packages/member-api/migrations/0016_authoritative_audience_migration.sql", "e9ab795b124b9f7066b099c3c53b2e40c29b8e6ed6133fd720862d7dea938e78"],
 ]);
 
 const REQUIRED_TRIGGERS = new Map([
@@ -331,15 +351,20 @@ function identifierFollowing(content, offset) {
   return separator === "." ? `${identifier}.` : identifier;
 }
 
-function validateDeleteTargets(path, content) {
+function validateDeleteTargets(path, content, approvedCleanup = false) {
   const deleteFrom = /\bDELETE\s+FROM\s+/giu;
   for (const match of content.matchAll(deleteFrom)) {
     const target = identifierFollowing(content, match.index + match[0].length);
-    if (target?.toLowerCase() !== "member_search") {
-      throw new Error(
-        `${path} contains destructive migration pattern: DELETE FROM ${target ?? ""}`,
-      );
-    }
+    const name = target?.toLowerCase();
+    if (name === "member_search") continue;
+    if (
+      approvedCleanup &&
+      name &&
+      APPROVED_DELETE_TARGETS.has(name.replace(/\.([^.]*)$/u, ""))
+    ) continue;
+    throw new Error(
+      `${path} contains destructive migration pattern: DELETE FROM ${target ?? ""}`,
+    );
   }
 }
 
@@ -378,16 +403,18 @@ export function validateMigrationContent(path, content) {
       `${canonicalPath} modifies an immutable applied migration`,
     );
   }
+  const approvedCleanup =
+    APPROVED_CLEANUP_MIGRATIONS.get(canonicalPath) === migrationContentHash(content);
   const normalized = normalizeMigrationSql(content);
   validateProtectedTableRenames(path, content);
   validateTriggerReplacements(path, content);
-  validateDeleteTargets(path, normalized);
+  validateDeleteTargets(path, normalized, approvedCleanup);
   validateRenames(path, normalized);
   for (const pattern of DANGEROUS_PATTERNS) {
     const match = pattern.exec(normalized);
-    if (match) {
-      throw new Error(`${path} contains destructive migration pattern: ${match[0]}`);
-    }
+    if (!match) continue;
+    if (approvedCleanup) continue;
+    throw new Error(`${path} contains destructive migration pattern: ${match[0]}`);
   }
   return true;
 }

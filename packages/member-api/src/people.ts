@@ -112,7 +112,6 @@ export interface PersonActionRecord {
   purpose: string;
   targetStatus: string | null;
   payloadJson: string;
-  campaignId?: string | null;
   expiresAt: string;
   consumedAt: string | null;
   cancelledAt: string | null;
@@ -1169,12 +1168,9 @@ export async function confirmPersonAction(
   token: string,
   options: {
     secret: string;
-    selectedRelationshipIds?: string[];
-    selectionIntent?: "update_preferences" | "decline_all";
   },
 ): Promise<{
   relationshipId: string | null;
-  relationshipIds?: string[];
   personId: string;
 }> {
   const action = await verifyActionToken(
@@ -1205,19 +1201,6 @@ export async function confirmPersonAction(
     tenantId,
   );
   if (actionPerson.status !== "active") throw new PersonActionInvalidError();
-  const preferenceTargets =
-    action.purpose === "confirm_communication_preferences"
-      ? await readCommunicationPreferenceTargets(
-          database,
-          issuer,
-          {
-            action,
-            personId: actionPerson.id,
-            selectedIds: options.selectedRelationshipIds ?? [],
-            selectionIntent: options.selectionIntent,
-          },
-        )
-      : null;
   let personId = actionPerson.id;
   if (verified && verified.personId !== personId) {
     const verifiedPerson = await readCanonicalPerson(
@@ -1240,7 +1223,7 @@ export async function confirmPersonAction(
     });
   }
   const now = new Date().toISOString();
-  if (!verified && !preferenceTargets) {
+  if (!verified) {
     await database.prepare(
       `UPDATE person_email
        SET personId = ?, status = 'verified', emailDigest = ?,
@@ -1254,20 +1237,6 @@ export async function confirmPersonAction(
       issuer,
       personEmail.id,
     ).run();
-  }
-  if (preferenceTargets) {
-    const relationshipIds = await consumeCommunicationPreferenceAction(
-      database,
-      issuer,
-      action,
-      {
-        personId,
-        targets: preferenceTargets,
-        email: personEmail,
-        verifyEmail: !verified,
-      },
-    );
-    return { personId, relationshipId: null, relationshipIds };
   }
   await consumePersonAction(
     database,
@@ -1351,14 +1320,10 @@ export async function previewPersonAction(
   };
 }
 
+// One action refers to one relationship; multi-relationship selection
+// payloads from the re-consent era are no longer honored.
 function actionRelationshipIds(action: PersonActionRecord): string[] {
-  if (action.relationshipId) return [action.relationshipId];
-  const payload = JSON.parse(action.payloadJson) as Record<string, unknown>;
-  return Array.isArray(payload.relationshipIds)
-    ? payload.relationshipIds.filter(
-        (value): value is string => typeof value === "string",
-      )
-    : [];
+  return action.relationshipId ? [action.relationshipId] : [];
 }
 
 async function assertNoActionMergeConflict(
@@ -1397,34 +1362,6 @@ async function assertNoActionMergeConflict(
   ) {
     throw new PersonActionInvalidError();
   }
-}
-
-export async function hasLiveCommunicationPreferenceAction(
-  database: D1Database,
-  issuer: string,
-  relationshipId: string,
-): Promise<boolean> {
-  const row = await database.prepare(
-    `SELECT 1 AS found
-     FROM person_action action
-     WHERE action.issuer = ?
-       AND action.purpose = 'confirm_communication_preferences'
-       AND action.consumedAt IS NULL AND action.cancelledAt IS NULL
-       AND action.expiresAt > ?
-       AND EXISTS (
-         SELECT 1
-         FROM json_each(
-           action.payloadJson, '$.relationshipIds'
-         ) selected
-         WHERE selected.value = ?
-       )
-     LIMIT 1`,
-  ).bind(
-    issuer,
-    new Date().toISOString(),
-    relationshipId,
-  ).first<{ found: number }>();
-  return Boolean(row);
 }
 
 function communicationDisplayName(dataJson: string): string | null {
@@ -1613,16 +1550,8 @@ async function cancelPendingRelationshipActions(
       `UPDATE person_action
        SET cancelledAt = ?
        WHERE issuer = ? AND consumedAt IS NULL AND cancelledAt IS NULL
-         AND (
-           relationshipId = ? OR (
-             relationshipId IS NULL AND EXISTS (
-               SELECT 1
-               FROM json_each(payloadJson, '$.relationshipIds') selected
-               WHERE selected.value = ?
-             )
-           )
-         )`,
-    ).bind(now, issuer, relationshipId, relationshipId),
+         AND relationshipId = ?`,
+    ).bind(now, issuer, relationshipId),
     database.prepare(
       `UPDATE person_email_outbox
        SET state = 'handed_off', lastError = 'superseded',
@@ -1630,23 +1559,9 @@ async function cancelPendingRelationshipActions(
        WHERE issuer = ? AND state IN ('pending', 'sending')
          AND actionId IN (
            SELECT id FROM person_action
-           WHERE issuer = ? AND cancelledAt = ?
-             AND (
-               relationshipId = ? OR EXISTS (
-                 SELECT 1
-                 FROM json_each(payloadJson, '$.relationshipIds') selected
-                 WHERE selected.value = ?
-               )
-             )
+           WHERE issuer = ? AND cancelledAt = ? AND relationshipId = ?
          )`,
-    ).bind(
-      now,
-      issuer,
-      issuer,
-      now,
-      relationshipId,
-      relationshipId,
-    ),
+    ).bind(now, issuer, issuer, now, relationshipId),
   ]);
 }
 
@@ -1857,354 +1772,6 @@ async function consumePersonAction(
     issuer,
     personId,
     relationship.relationType,
-  );
-}
-
-async function readCommunicationPreferenceTargets(
-  database: D1Database,
-  issuer: string,
-  input: {
-    action: PersonActionRecord;
-    personId: string;
-    selectedIds: string[];
-    selectionIntent: "update_preferences" | "decline_all" | undefined;
-  },
-): Promise<{
-  selected: PersonRelationshipRecord[];
-  declined: PersonRelationshipRecord[];
-  campaignId: string | null;
-  selectionIntent: "update_preferences" | "decline_all" | "legacy";
-}> {
-  const { action, personId, selectedIds, selectionIntent } = input;
-  const payload = JSON.parse(action.payloadJson) as Record<string, unknown>;
-  const allowed = Array.isArray(payload.relationshipIds)
-    ? payload.relationshipIds.filter(
-        (value): value is string => typeof value === "string",
-      )
-    : [];
-  const uniqueSelected = [...new Set(selectedIds)];
-  const requiresIntent = payload.selectionIntentRequired === true;
-  if (!communicationSelectionAllowed(selectedIds, uniqueSelected, allowed)) {
-    throw new PersonActionInvalidError();
-  }
-  if (
-    requiresIntent &&
-    (
-      !selectionIntent ||
-      (
-        selectionIntent === "update_preferences" &&
-        uniqueSelected.length === 0
-      ) ||
-      (
-        selectionIntent === "decline_all" &&
-        uniqueSelected.length !== 0
-      )
-    )
-  ) {
-    throw new PersonActionInvalidError();
-  }
-  if (allowed.length === 0) {
-    if (requiresIntent) throw new PersonActionInvalidError();
-    return {
-      selected: [],
-      declined: [],
-      campaignId: null,
-      selectionIntent: "legacy",
-    };
-  }
-  const placeholders = allowed.map(() => "?").join(", ");
-  const result = await database.prepare(
-    `SELECT id, personId, relationType, entityCollection, entityId, status,
-       attributesJson, source, externalId, startsAt, endsAt, supersededById,
-       version, createdAt, updatedAt
-     FROM person_relationship
-     WHERE issuer = ? AND personId = ? AND id IN (${placeholders})
-       AND status IN ('candidate', 'pending')
-       AND supersededById IS NULL`,
-  ).bind(issuer, personId, ...allowed).all<PersonRelationshipRecord>();
-  if (result.results.length !== allowed.length) {
-    throw new PersonActionInvalidError();
-  }
-  const selectedSet = new Set(uniqueSelected);
-  const relationships = new Map(
-    result.results.map((relationship) => [relationship.id, relationship]),
-  );
-  return {
-    selected: uniqueSelected.map((id) => relationships.get(id)!),
-    declined: requiresIntent
-      ? result.results.filter((relationship) => !selectedSet.has(relationship.id))
-      : [],
-    campaignId: typeof payload.campaignId === "string"
-      ? payload.campaignId
-      : null,
-    selectionIntent: selectionIntent ?? "legacy",
-  };
-}
-
-function communicationSelectionAllowed(
-  selectedIds: string[],
-  uniqueSelected: string[],
-  allowed: string[],
-): boolean {
-  return uniqueSelected.length === selectedIds.length &&
-    uniqueSelected.every((id) => allowed.includes(id));
-}
-
-async function consumeCommunicationPreferenceAction(
-  database: D1Database,
-  issuer: string,
-  action: PersonActionRecord,
-  input: {
-    personId: string;
-    targets: {
-      selected: PersonRelationshipRecord[];
-      declined: PersonRelationshipRecord[];
-      campaignId: string | null;
-      selectionIntent: "update_preferences" | "decline_all" | "legacy";
-    };
-    email: PersonEmailRecord;
-    verifyEmail: boolean;
-  },
-): Promise<string[]> {
-  const { personId, targets, email, verifyEmail } = input;
-  const now = new Date().toISOString();
-  const claimId = crypto.randomUUID();
-  const relationships = preferenceRelationshipTransitions(targets);
-  const context = {
-    database,
-    issuer,
-    action,
-    personId,
-    targets,
-    email,
-    now,
-    claimId,
-  };
-  const statements = [communicationPreferenceClaimStatement(context)];
-  if (verifyEmail) {
-    statements.push(
-      await communicationPreferenceEmailStatement(context),
-    );
-  }
-  for (const relationship of relationships) {
-    statements.push(...communicationPreferenceRelationshipStatements(
-      context,
-      relationship,
-    ));
-  }
-  if (targets.campaignId) {
-    statements.push(communicationPreferenceCampaignStatement(context));
-  }
-  const [consumed, ...updates] = await database.batch(statements);
-  const expectedUpdates = 2 * relationships.length +
-    Number(verifyEmail) + Number(Boolean(targets.campaignId));
-  if (
-    consumed?.meta.changes !== 1 ||
-    updates.length !== expectedUpdates ||
-    updates.some((update) => update.meta.changes !== 1)
-  ) {
-    throw new PersonActionInvalidError();
-  }
-  for (const { relationship } of relationships) {
-    await syncMembershipCommunicationProjection(
-      database,
-      issuer,
-      personId,
-      relationship.relationType,
-    );
-  }
-  return targets.selected.map((relationship) => relationship.id);
-}
-
-interface CommunicationPreferenceTargets {
-  selected: PersonRelationshipRecord[];
-  declined: PersonRelationshipRecord[];
-  campaignId: string | null;
-  selectionIntent: "update_preferences" | "decline_all" | "legacy";
-}
-
-interface CommunicationPreferenceTransition {
-  relationship: PersonRelationshipRecord;
-  status: "active" | "unsubscribed";
-}
-
-interface CommunicationPreferenceConsumption {
-  database: D1Database;
-  issuer: string;
-  action: PersonActionRecord;
-  personId: string;
-  targets: CommunicationPreferenceTargets;
-  email: PersonEmailRecord;
-  now: string;
-  claimId: string;
-}
-
-function preferenceRelationshipTransitions(
-  targets: CommunicationPreferenceTargets,
-): CommunicationPreferenceTransition[] {
-  return [
-    ...targets.selected.map((relationship) => ({
-      relationship,
-      status: "active" as const,
-    })),
-    ...targets.declined.map((relationship) => ({
-      relationship,
-      status: "unsubscribed" as const,
-    })),
-  ];
-}
-
-function communicationPreferenceClaimStatement(
-  input: CommunicationPreferenceConsumption,
-): D1PreparedStatement {
-  const campaignGuard = input.targets.campaignId
-    ? `AND NOT EXISTS (
-         SELECT 1
-         FROM json_each(person_action.payloadJson, '$.relationshipIds') allowed
-         LEFT JOIN person_relationship relationship
-           ON relationship.issuer = person_action.issuer
-          AND relationship.id = allowed.value
-          AND relationship.personId = ?
-          AND relationship.status IN ('candidate', 'pending')
-          AND relationship.supersededById IS NULL
-         WHERE relationship.id IS NULL
-       )`
-    : "";
-  return input.database.prepare(
-    `UPDATE person_action
-     SET consumedAt = ?, personId = ?,
-         payloadJson = json_set(payloadJson, '$.consumptionId', ?)
-     WHERE issuer = ? AND id = ? AND consumedAt IS NULL
-       AND cancelledAt IS NULL ${campaignGuard}`,
-  ).bind(
-    input.now,
-    input.personId,
-    input.claimId,
-    input.issuer,
-    input.action.id,
-    ...(input.targets.campaignId ? [input.personId] : []),
-  );
-}
-
-async function communicationPreferenceEmailStatement(
-  input: CommunicationPreferenceConsumption,
-): Promise<D1PreparedStatement> {
-  return input.database.prepare(
-    `UPDATE person_email
-     SET personId = ?, status = 'verified', emailDigest = ?,
-         verifiedAt = COALESCE(verifiedAt, ?), updatedAt = ?
-     WHERE issuer = ? AND id = ?
-       AND EXISTS (
-         SELECT 1 FROM person_action
-         WHERE issuer = ? AND id = ? AND consumedAt = ?
-           AND json_extract(payloadJson, '$.consumptionId') = ?
-       )`,
-  ).bind(
-    input.personId,
-    await personEmailDigest(input.email.email),
-    input.now,
-    input.now,
-    input.issuer,
-    input.email.id,
-    input.issuer,
-    input.action.id,
-    input.now,
-    input.claimId,
-  );
-}
-
-function communicationPreferenceRelationshipStatements(
-  input: CommunicationPreferenceConsumption,
-  transition: CommunicationPreferenceTransition,
-): D1PreparedStatement[] {
-  const relationship = transition.relationship;
-  return [
-    input.database.prepare(
-      `UPDATE person_relationship
-       SET personId = ?, status = ?, version = version + 1, updatedAt = ?
-       WHERE issuer = ? AND id = ? AND personId = ?
-         AND status IN ('candidate', 'pending')
-         AND supersededById IS NULL
-         AND EXISTS (
-           SELECT 1 FROM person_action
-           WHERE issuer = ? AND id = ? AND consumedAt = ?
-             AND json_extract(payloadJson, '$.consumptionId') = ?
-         )`,
-    ).bind(
-      input.personId,
-      transition.status,
-      input.now,
-      input.issuer,
-      relationship.id,
-      input.personId,
-      input.issuer,
-      input.action.id,
-      input.now,
-      input.claimId,
-    ),
-    input.database.prepare(
-      `INSERT INTO person_relationship_event (
-         id, issuer, relationshipId, actorSubject, action, fromStatus,
-         toStatus, attributesJson, createdAt
-       )
-       SELECT ?, issuer, id, NULL, 'confirm_communication_preferences', ?,
-         ?, json_set(
-           attributesJson,
-           '$.selectionIntent', ?,
-           '$.campaignId', ?,
-           '$.selectedRelationshipIds', json(?),
-           '$.declinedRelationshipIds', json(?)
-         ), ?
-       FROM person_relationship
-       WHERE issuer = ? AND id = ? AND status = ?
-         AND EXISTS (
-           SELECT 1 FROM person_action
-           WHERE issuer = ? AND id = ? AND consumedAt = ?
-             AND json_extract(payloadJson, '$.consumptionId') = ?
-         )`,
-    ).bind(
-      crypto.randomUUID(),
-      relationship.status,
-      transition.status,
-      input.targets.selectionIntent,
-      input.targets.campaignId,
-      JSON.stringify(input.targets.selected.map((selected) => selected.id)),
-      JSON.stringify(input.targets.declined.map((declined) => declined.id)),
-      input.now,
-      input.issuer,
-      relationship.id,
-      transition.status,
-      input.issuer,
-      input.action.id,
-      input.now,
-      input.claimId,
-    ),
-  ];
-}
-
-function communicationPreferenceCampaignStatement(
-  input: CommunicationPreferenceConsumption,
-): D1PreparedStatement {
-  return input.database.prepare(
-    `UPDATE communication_reconfirmation_campaign_person
-     SET state = ?, completedAt = ?, updatedAt = ?
-     WHERE issuer = ? AND campaignId = ? AND actionId = ?
-       AND EXISTS (
-         SELECT 1 FROM person_action
-         WHERE issuer = ? AND id = ? AND consumedAt = ?
-           AND json_extract(payloadJson, '$.consumptionId') = ?
-       )`,
-  ).bind(
-    input.targets.selectionIntent === "decline_all" ? "declined" : "confirmed",
-    input.now,
-    input.now,
-    input.issuer,
-    input.targets.campaignId,
-    input.action.id,
-    input.issuer,
-    input.action.id,
-    input.now,
-    input.claimId,
   );
 }
 
