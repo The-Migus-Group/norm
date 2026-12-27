@@ -321,6 +321,39 @@ test("accepts hash-approved migrations through canonical path aliases", async ()
   }
 });
 
+test("accepts the reviewed 0016 cleanup migration exactly as shipped", async () => {
+  const path =
+    "packages/member-api/migrations/0016_authoritative_audience_migration.sql";
+  const content = await readFile(path, "utf8");
+  assert.equal(validateMigrationContent(path, content), true);
+  const mutated = content.replace("DELETE FROM", "DELETE  FROM ");
+  assert.throws(
+    () => validateMigrationContent(path, mutated),
+    /immutable applied migration/u,
+  );
+  const tampered = content.replace("DROP TABLE", "DROP   TABLE");
+  assert.throws(
+    () => validateMigrationContent(path, tampered),
+    /immutable applied migration/u,
+  );
+});
+
+test("rejects cleanup-style drops for migrations outside the approval register", () => {
+  const path =
+    "packages/member-api/migrations/0017_any_other_cleanup.sql";
+  assert.throws(
+    () => validateMigrationContent(path, `DROP TABLE member;`),
+    /destructive migration/u,
+  );
+  assert.throws(
+    () => validateMigrationContent(
+      path,
+      "DELETE FROM audience_migration_job;",
+    ),
+    /destructive migration/u,
+  );
+});
+
 test("does not treat comment markers inside SQL literals as comments", () => {
   assert.throws(
     () => validateMigrationContent(

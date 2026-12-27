@@ -43,7 +43,7 @@ Signs of accretion in the current member-api schema:
 - Four tables are histories: `admin_audit`, `person_relationship_event`,
   `person_merge`, and `payment_event`. Two are outboxes: `email_outbox` and
   `person_email_outbox`. Two are job tables: `person_import_job` and
-  `communication_reconfirmation_job`.
+  `audience_migration_job`.
 - 23 of the 25 tables repeat `issuer` and 6 repeat `tenantId`, although each
   database serves exactly one tenant.
 - `jobs_email_subscriber` and `newsletter_subscriber` are special-cased in the
@@ -105,7 +105,7 @@ not define the order in which several triggers on one event run.
 | `evidence` | Imported observations about a person; never grants access |
 | `action` | Signed one-time links (confirm, cancel, preferences) |
 | `outbox` | Every member-api email |
-| `job` | Imports and reconfirmation campaigns |
+| `job` | Imports and audience migrations |
 | `app_session`, `dpop_replay` | Browser sessions and DPoP replay protection |
 | `member_search` | FTS5 trigram index over accounts |
 
@@ -389,7 +389,7 @@ therefore rejected by a unique index, not by a lookup.
   send time, so no address is copied into the outbox. A `person_action`
   payload holds the preserved action ID, not a recipient address.
 - **`job`** replaces `person_import_job` and
-  `communication_reconfirmation_job`, distinguished by `kind`.
+  `audience_migration_job`, distinguished by `kind`.
 
 ### Sessions
 
@@ -573,7 +573,7 @@ The other invariants are `CHECK`s, unique indexes, and foreign keys:
 | `payment_event` | `event` with a payment idempotency key |
 | `person_evidence` | `evidence` |
 | `person_import_job` | `job` (`kind = 'import'`) |
-| `communication_reconfirmation_job` | `job` (`kind = 'reconfirmation'`) |
+| `audience_migration_job` | `job` (`kind = 'audience_migration'`) |
 
 Columns dropped, and why:
 

@@ -236,7 +236,8 @@ CREATE UNIQUE INDEX relationship_external_idx
 
 CREATE TABLE job (
   id TEXT NOT NULL PRIMARY KEY,
-  kind TEXT NOT NULL CHECK (kind IN ('import', 'reconfirmation')),
+  kind TEXT NOT NULL
+    CHECK (kind IN ('import', 'audience_migration')),
   status TEXT NOT NULL
     CHECK (status IN ('preview', 'running', 'completed', 'failed')),
   paramsJson TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(paramsJson)),
@@ -244,7 +245,7 @@ CREATE TABLE job (
   createdBy TEXT NOT NULL,
   createdAt TEXT NOT NULL,
   completedAt TEXT,
-  CHECK (kind = 'reconfirmation' OR status <> 'preview')
+  CHECK (kind = 'audience_migration' OR status <> 'preview')
 );
 
 CREATE INDEX job_kind_idx ON job(kind, createdAt, id);
@@ -356,8 +357,7 @@ CREATE TABLE action (
   purpose TEXT NOT NULL CHECK (
     purpose IN (
       'confirm_relationship',
-      'cancel_relationship',
-      'confirm_communication_preferences'
+      'cancel_relationship'
     )
   ),
   targetStatus TEXT,

@@ -187,246 +187,116 @@ export interface CommunicationRequest {
   attributes?: Record<string, unknown>;
 }
 
-export interface HubSpotEvidenceContact {
-  externalObjectId: string;
-  email: string;
-  displayName?: string;
-  observedAt: string;
-  subscriptionStatus?:
-    | "subscribed"
-    | "unsubscribed"
-    | "not_specified"
-    | "unknown";
-  subscriptionHistory?: Array<{ status: string; observedAt: string }>;
-  segmentMemberships?: string[];
-  recipientHistory?: string[];
-  globalUnsubscribed?: boolean;
-  hardBounced?: boolean;
-  quarantined?: boolean;
-  spamReported?: boolean;
-  deletedAt?: string | null;
-  rawReference?: string;
-  targetLists: CommunicationListReference[];
-}
-
-export interface HubSpotEvidenceImport {
-  provider: "hubspot";
-  sourceReference: string;
-  contacts: HubSpotEvidenceContact[];
-}
-
-export interface CommunicationListEvidence {
-  targetList: CommunicationListReference;
-  status:
-    | "subscribed"
-    | "unsubscribed"
-    | "not_specified"
-    | "candidate"
-    | "delivered"
-    | "unknown";
-  observedAt: string;
-  history?: Array<{ status: string; observedAt: string }>;
-  segmentMemberships?: string[];
-  recipientHistory?: string[];
-}
-
-export interface CommunicationEvidenceIdentifier {
-  namespace: string;
-  externalId: string;
-}
-
-export interface CommunicationEvidenceRecord {
-  provider: string;
-  externalObjectId?: string;
-  personId?: string;
-  identityHints?: CommunicationEvidenceIdentifier[];
-  matchReason?: string;
-  email?: string;
-  displayName?: string;
-  observedAt: string;
-  listEvidence: CommunicationListEvidence[];
-  globalUnsubscribed?: boolean;
-  hardBounced?: boolean;
-  quarantined?: boolean;
-  spamReported?: boolean;
-  deletedAt?: string | null;
-  rawReference?: string;
-}
-
-export interface CommunicationEvidenceImport {
-  provider: string;
-  sourceReference: string;
-  batchKey: string;
-  records: CommunicationEvidenceRecord[];
-}
-
-export interface EvidenceImportJob {
-  id: string;
-  provider: string;
-  status: "running" | "completed" | "failed";
-  importedCount: number;
-  duplicateCount: number;
-  candidateCount: number;
-  suppressedCount: number;
-  excludedCount?: number;
-  reviewCount: number;
-  failureCount: number;
-  details: Record<string, unknown>;
-  createdAt: string;
-  completedAt: string | null;
-}
-
-export interface CommunicationCandidate {
-  id: string;
-  personId: string;
-  relationType: string;
-  entityCollection: string;
-  entityId: string;
-  status: "candidate";
-  source: string;
-  updatedAt: string;
-  evidenceSource: string;
-  reviewStatus: "pending" | "matched" | "approved" | "rejected";
-  evidenceKinds: string;
-}
-
-export interface CommunicationSuppression {
-  id: string;
-  personId: string;
-  relationType: string;
-  entityCollection: string;
-  entityId: string;
-  status: "suppressed";
-  source: string;
-  updatedAt: string;
-  suppressionKinds: string | null;
-}
-
-export interface CommunicationQueryOptions {
-  source?: string;
-  listCollection?: string;
-  listId?: string;
-  limit?: number;
-  cursor?: string;
-}
-
-export interface CommunicationReconfirmationJob {
-  id: string;
-  status: "preview" | "running" | "completed" | "failed";
-  candidateCount: number;
-  skippedSuppressedCount: number;
-  queuedCount: number;
-  failedCount: number;
-  selectedPersonIds: string[];
-  targetLists: CommunicationListReference[];
-  details: Record<string, unknown>;
-  createdAt: string;
-  completedAt: string | null;
-}
-
-export interface CommunicationReconciliationSummary {
-  lists: Array<CommunicationListReference & {
-    states: Record<string, number>;
-  }>;
-  overlapCount: number;
-  identity: { unmatched: number; ambiguous: number };
-  emails: {
-    missing: number;
-    verified: number;
-    unverified: number;
-    suppressed: number;
-  };
-  evidence: Array<{
-    provider: string;
-    reviewPending: number;
-    suppressionFacts: number;
-    evidenceFacts: number;
-  }>;
-  importJobs: Record<string, number | string | null>;
-  lastRecipientExports: Array<CommunicationListReference & {
-    lastExportedAt: string | null;
-  }>;
-}
-
-export interface CommunicationReconciliationItem {
-  id: string;
-  personId: string | null;
-  candidatePersonId: string | null;
-  provider: string;
-  externalObjectId: string | null;
-  listCollection: string | null;
-  listId: string | null;
-  relationshipId: string | null;
-  matchBasis: string;
-  confidence: number;
-  reviewStatus: "pending" | "matched" | "approved" | "rejected";
-  evidenceKind: string;
-  observedAt: string;
-  email: string | null;
-  relationshipStatus: string | null;
-  identifiers: string[];
-  suppressed: boolean;
-}
-
-export interface ReconfirmationCampaignSelection {
-  source: "all" | "hubspot" | "silkstart" | (string & {});
-  targetLists: CommunicationListReference[];
-  relationshipStates?: Array<"candidate" | "pending">;
-  reviewStates?: Array<"matched" | "approved">;
-  excludeActive?: boolean;
-  excludeSuppressed?: boolean;
-  excludeUnsubscribed?: boolean;
-}
-
-export interface ReconfirmationCampaign {
-  id: string;
-  previewId: string;
-  status: "preview" | "running" | "completed" | "failed" |
-    "expired" | "cancelled";
-  selectionFingerprint: string;
-  sourceSnapshot: Record<string, unknown>;
-  selection: ReconfirmationCampaignSelection;
-  targetLists: CommunicationListReference[];
-  uniquePersonCount: number;
-  bothListCount: number;
-  firstListOnlyCount: number;
-  secondListOnlyCount: number;
-  candidateCount: number;
-  pendingCount: number;
-  exclusionCounts: {
-    candidate: number;
-    pending: number;
-    active: number;
-    unsubscribed: number;
-    suppressed: number;
-    missingEmail: number;
-    unverified: number;
-    ambiguous: number;
-    reviewPending: number;
-  };
-  estimatedActionCount: number;
-  estimatedOutboxCount: number;
-  progress?: Record<string, number>;
-  failureClasses?: Record<string, number>;
-  lastProgressAt?: string | null;
-  nextRetryAt?: string | null;
-  createdAt: string;
-  updatedAt: string;
-  expiresAt: string;
-  claimedAt: string | null;
-  completedAt: string | null;
-}
-
 export interface CommunicationRecipientExport {
   fileName: string;
   mediaType: "text/csv";
   count: number;
+  identityVerifiedCount: number;
+  deliveredByProviderCount: number;
   recipients: Array<{
     personId: string;
     displayName: string | null;
     email: string;
+    basis: "verified" | "delivered_by_provider";
   }>;
   content: string;
+}
+
+export interface AudienceMigrationAuthority {
+  kind: "approved_historical_migration";
+  packageId: string;
+  packageSha256: string;
+  approvedBy: string;
+  approvalReference: string;
+}
+
+export interface AudienceMigrationRelationship {
+  listCollection: string;
+  listId: string;
+  status: "active" | "unsubscribed" | "suppressed";
+  source: string;
+  observedAt: string;
+}
+
+export interface AudienceMigrationRecord {
+  provider: string;
+  externalObjectId?: string;
+  personId?: string;
+  identityHints?: Array<{
+    namespace: string;
+    externalId: string;
+  }>;
+  matchReason?: string;
+  email?: string;
+  displayName?: string;
+  observedAt: string;
+  relationships: AudienceMigrationRelationship[];
+  deliverability: {
+    status: "delivered" | "dropped" | "bounced" | "suppressed" | "unknown";
+    lastDeliveredAt?: string;
+    observedAt: string;
+  };
+  globalUnsubscribed: boolean;
+  unmatchedCreate?: boolean;
+  rawReference: string;
+}
+
+export interface AudienceMigrationBatch {
+  authority: AudienceMigrationAuthority;
+  provider: string;
+  sourceReference: string;
+  batchKey: string;
+  records: AudienceMigrationRecord[];
+}
+
+export interface AudienceMigrationPreview {
+  id: string;
+  packageId: string;
+  packageSha256: string;
+  batchKey: string;
+  provider: string;
+  sourceReference: string;
+  people: {
+    existingUnique: number;
+    unmatchedCreate: number;
+    ambiguousExcluded: number;
+    noEmailExcluded: number;
+  };
+  relationships: Array<{
+    listCollection: string;
+    listId: string;
+    activate: number;
+    unsubscribe: number;
+    suppress: number;
+  }>;
+  deliverability: {
+    delivered: number;
+    dropped: number;
+    bounced: number;
+    suppressed: number;
+    unknown: number;
+  };
+  warnings: string[];
+  createdAt: string;
+  expiresAt: string;
+}
+
+export interface AudienceMigrationJob {
+  id: string;
+  status: "preview" | "running" | "completed" | "failed";
+  action: "preview" | "apply";
+  packageId: string;
+  packageSha256: string;
+  provider: string;
+  sourceReference: string;
+  batchKey: string;
+  approvedBy: string;
+  approvalReference: string;
+  preview: AudienceMigrationPreview | null;
+  details: Record<string, unknown>;
+  createdAt: string;
+  expiresAt: string | null;
+  completedAt: string | null;
 }
 
 export interface PersonActionPreview {
@@ -619,27 +489,13 @@ export class RelationshipsClient {
     );
   }
 
-  confirmAction(
-    token: string,
-    selectedRelationshipIds: string[] | undefined = undefined,
-    selectionIntent:
-      | "update_preferences"
-      | "decline_all"
-      | undefined = undefined,
-  ): Promise<{
+  confirmAction(token: string): Promise<{
     status: "confirmed";
     relationshipId: string | null;
-    relationshipIds?: string[];
   }> {
     return this.api.post(
       "/v1/engagement/actions/confirm",
-      {
-        token,
-        ...(selectedRelationshipIds !== undefined
-          ? { selectedRelationshipIds }
-          : {}),
-        ...(selectionIntent !== undefined ? { selectionIntent } : {}),
-      },
+      { token },
       { auth: "none" },
     );
   }
@@ -758,175 +614,29 @@ export class RelationshipsClient {
     );
   }
 
-  adminImportEvidence(
-    input: HubSpotEvidenceImport,
-  ): Promise<EvidenceImportJob> {
-    return this.api.post("/v1/admin/evidence-imports", input);
-  }
-
-  adminImportCommunicationEvidence(
-    input: CommunicationEvidenceImport,
-  ): Promise<EvidenceImportJob> {
-    return this.api.post("/v1/admin/communication-evidence-imports", input);
-  }
-
-  adminEvidenceImport(jobId: string): Promise<EvidenceImportJob> {
-    return this.api.get(
-      `/v1/admin/evidence-imports/${encodeURIComponent(jobId)}`,
-    );
-  }
-
-  adminReviewEvidence(
-    evidenceId: string,
-    review: {
-      personId: string;
-      decision: "matched" | "approved" | "rejected";
-    },
-  ): Promise<{ status: "matched" | "approved" | "rejected" }> {
-    return this.api.patch(
-      `/v1/admin/evidence/${encodeURIComponent(evidenceId)}/review`,
-      review,
-    );
-  }
-
-  adminCommunicationCandidates(options: CommunicationQueryOptions = {}): Promise<{
-    candidates: CommunicationCandidate[];
-    nextCursor: string | null;
-    totalCount: number;
-  }> {
-    return this.api.get(
-      `/v1/admin/communications/candidates${queryString(options)}`,
-    );
-  }
-
-  adminCommunicationSuppressions(
-    options: CommunicationQueryOptions = {},
-  ): Promise<{
-    suppressions: CommunicationSuppression[];
-    nextCursor: string | null;
-  }> {
-    return this.api.get(
-      `/v1/admin/communications/suppressions${queryString(options)}`,
-    );
-  }
-
-  adminCommunicationSummary(
-    targetLists: CommunicationListReference[],
-    source?: string,
-  ): Promise<CommunicationReconciliationSummary> {
-    return this.api.get(
-      `/v1/admin/communications/summary${queryString({
-        targetLists: JSON.stringify(targetLists),
-        source,
-      })}`,
-    );
-  }
-
-  adminCommunicationReconciliation(
-    options: Pick<CommunicationQueryOptions, "source" | "limit" | "cursor"> = {},
-  ): Promise<{
-    items: CommunicationReconciliationItem[];
-    nextCursor: string | null;
-  }> {
-    return this.api.get(
-      `/v1/admin/communications/reconciliation${queryString(options)}`,
-    );
-  }
-
-  adminEvidenceImports(
-    options: Pick<CommunicationQueryOptions, "source" | "limit" | "cursor"> = {},
-  ): Promise<{
-    jobs: EvidenceImportJob[];
-    nextCursor: string | null;
-  }> {
-    return this.api.get(
-      `/v1/admin/evidence-imports${queryString(options)}`,
-    );
-  }
-
-  adminPreviewReconfirmation(
-    personIds: string[],
-    targetLists: CommunicationListReference[],
-    source?: string,
-  ): Promise<CommunicationReconfirmationJob> {
-    return this.api.post("/v1/admin/communications/reconfirmations", {
-      action: "preview",
-      personIds,
-      targetLists,
-      ...(source ? { source } : {}),
-    });
-  }
-
-  adminExecuteReconfirmation(
-    previewJobId: string,
-  ): Promise<CommunicationReconfirmationJob> {
-    return this.api.post("/v1/admin/communications/reconfirmations", {
-      action: "execute",
-      previewJobId,
-    });
-  }
-
-  adminPreviewReconfirmationCampaign(
-    selection: ReconfirmationCampaignSelection,
-  ): Promise<ReconfirmationCampaign> {
+  adminPreviewAudienceMigration(
+    batch: AudienceMigrationBatch,
+  ): Promise<AudienceMigrationJob> {
     return this.api.post(
-      "/v1/admin/communications/reconfirmation-campaigns",
-      { action: "preview", selection },
+      "/v1/admin/audience-migrations",
+      { action: "preview", batch },
     );
   }
 
-  adminExecuteReconfirmationCampaign(
+  adminApplyAudienceMigration(
     previewId: string,
-  ): Promise<ReconfirmationCampaign> {
+  ): Promise<AudienceMigrationJob> {
     return this.api.post(
-      "/v1/admin/communications/reconfirmation-campaigns",
-      { action: "execute", previewId },
+      "/v1/admin/audience-migrations",
+      { action: "apply", previewId },
     );
   }
 
-  adminReconfirmationCampaign(
-    campaignId: string,
-  ): Promise<ReconfirmationCampaign> {
-    return this.api.get(
-      "/v1/admin/communications/reconfirmation-campaigns/" +
-        encodeURIComponent(campaignId),
-    );
-  }
-
-  adminRetryReconfirmationCampaign(
-    campaignId: string,
-  ): Promise<ReconfirmationCampaign> {
-    return this.api.post(
-      "/v1/admin/communications/reconfirmation-campaigns/" +
-        `${encodeURIComponent(campaignId)}/retry`,
-      {},
-    );
-  }
-
-  adminCancelReconfirmationCampaign(
-    campaignId: string,
-  ): Promise<ReconfirmationCampaign> {
-    return this.api.post(
-      "/v1/admin/communications/reconfirmation-campaigns/" +
-        `${encodeURIComponent(campaignId)}/cancel`,
-      {},
-    );
-  }
-
-  adminReconfirmation(
+  adminAudienceMigrationJob(
     jobId: string,
-  ): Promise<CommunicationReconfirmationJob> {
+  ): Promise<AudienceMigrationJob> {
     return this.api.get(
-      `/v1/admin/communications/reconfirmations/${encodeURIComponent(jobId)}`,
-    );
-  }
-
-  adminRetryReconfirmation(
-    jobId: string,
-  ): Promise<CommunicationReconfirmationJob> {
-    return this.api.post(
-      `/v1/admin/communications/reconfirmations/${encodeURIComponent(jobId)}/retry`,
-      {},
+      `/v1/admin/audience-migrations/${encodeURIComponent(jobId)}`,
     );
   }
 

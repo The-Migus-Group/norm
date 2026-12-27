@@ -136,18 +136,15 @@ from membership authorization:
   `withdrawCommunicationSubscription()` for configured Newsletter, Jobs
   Email, or tenant-defined communication entities;
 - `registerForEvent()` for a public event registration;
-- `previewAction()` and `confirmAction()` for safe list choices and the signed
-  email confirmation action, including explicit multi-list
-  `update_preferences`/`decline_all` intent;
+- `previewAction()` and `confirmAction()` for the signed, single-use,
+  single-relationship email confirmation action;
 - `me()` for the authenticated person's emails, relationships, memberships,
   and payments;
 - admin person query/create, identifier, relationship, state-transition, and
   merge operations;
-- payment query and explicit tenant-admin reconciliation.
-- provider-neutral list-scoped evidence import, candidate/suppression review,
-  reconciliation summaries, immutable server-selected campaign previews,
-  asynchronous execution, progress, retry, and independent recipient exports
-  for administrators.
+- payment query and explicit tenant-admin reconciliation;
+- authoritative audience migration preview, apply, and job inspection, and
+  independent recipient exports for administrators.
 
 Events, newsletter lists, campaigns, sponsorship packages, and other objects
 use `EntitiesClient`. Relationships refer to those collection IDs, so an
@@ -200,23 +197,24 @@ private; the SDK never receives action tokens. `marketingConsent`, GPC,
 `jobBoardEmail` remains a derived compatibility value in `AccountProfile`; use
 the communication-list methods for new behavior.
 
-Admin communication imports submit normalized evidence, not provider
-credentials. The provider-neutral `adminImportCommunicationEvidence()` contract
-accepts reviewed `personId` mappings and independent evidence for each list.
-The legacy `adminImportEvidence()` HubSpot adapter remains compatible.
-Unverified-email proposals require review and never merge people automatically.
-Only `active` relationships with verified emails are included in
-`adminCommunicationExport()`.
+Audience migrations submit a reviewed, one-time authoritative package, not
+live provider data. The `adminPreviewAudienceMigration()` contract accepts an
+authority block (package ID, SHA-256, approver, approval reference), a
+provider, a batch key, and prepared records with identity hints, coded match
+reasons, per-list consent, and latest delivery evidence. Preview resolves
+identity against existing trusted identifiers, provider object identifiers, and
+prepared `personId` mappings; ambiguous records are excluded from the apply
+set instead of queued for review. A tenant administrator applies a current
+preview with `adminApplyAudienceMigration()`; repeated apply of the same
+batch key and package hash is idempotent. `adminAudienceMigrationJob()`
+inspects either job. The operation never sends email, never verifies an email
+from provider delivery, and never merges people by email alone.
 
-Use `adminPreviewReconfirmationCampaign()` with a source and list selection to
-create an immutable server-side snapshot. A tenant administrator starts it
-with `adminExecuteReconfirmationCampaign()`; scheduled processing creates
-bounded batches through the existing action and outbox infrastructure.
-While it is previewing or running, a tenant administrator stops it with
-`adminCancelReconfirmationCampaign()`; repeated cancellation or cancellation
-after completion, failure or expiry returns a conflict.
-Recipients confirm selected relationships with `confirmAction(token, ids,
-"update_preferences")` or explicitly use `decline_all`.
+`adminCommunicationExport()` returns one list-specific CSV. A recipient
+qualifies through an identity-verified email or through current provider
+delivery recorded as contact deliverability; the export reports both counts
+and labels the delivered basis as provider delivery, never verification. Only
+`active` relationships are included.
 
 `adminVerifiedEmails()` follows every person-page cursor, expands emails in the
 same admin list request, keeps active people and verified addresses, and

@@ -1,4 +1,4 @@
-# Communication subscriptions and provider evidence
+# Communication subscriptions and authoritative audience migration
 
 ## Architectural review
 
@@ -11,82 +11,114 @@ compatibility projection for member-account data; `newsletter` and
 `jobBoardEmail` are derived, read-only presentations of active list
 relationships. They must not be written by profile or application APIs.
 
-Existing `norm_entity`, `person_relationship`, `person_relationship_event`,
-`person_action`, `person_email`, and `person_identifier` records provide the
-communication lifecycle. Append-only `person_evidence` now carries list scope,
-match basis, confidence, and review state. Provider import jobs and asynchronous
-reconfirmation campaign tables retain bounded, resumable progress without
-changing the 0.17 records. HubSpot semantics end at its adapter: after import,
-Norm stores normalized evidence and uses relationship states and email
-suppression rules.
+Four independent concepts stay separate:
 
-The legacy newsletter routes remain compatibility adapters. New behavior uses
-configured communication-list entities and generic list routes. Provider APIs,
-credentials, and CSV reconciliation stay server-side; the frontend receives
-typed summaries and downloads recipient exports without interpreting evidence.
+| Concept | Canonical storage | Change authority |
+| --- | --- | --- |
+| Person | `person` | reviewed source import, IdP linkage |
+| IdP email verification | `person_email.status = verified` | Norm identity process only |
+| Communication consent | `person_relationship.status` per list | signed action, explicit withdrawal, or approved historical migration |
+| Contact deliverability | `person_email_deliverability` | latest provider/current delivery evidence |
+
+HubSpot delivery never makes an email identity-verified.
 
 ## Canonical states
 
 Communication relationships use `candidate`, `pending`, `active`,
-`unsubscribed`, or `suppressed`. Only `active` relationships with a verified
-email are exportable. Import evidence can create `candidate` or `suppressed`
-state; it can never create `active` state.
+`unsubscribed`, or `suppressed`. Only `active` relationships are exportable.
+A single signed action refers to one relationship: confirm activates that
+relationship, cancel withdraws it, and a consumed action is single-use.
 
-Suppression evidence from global unsubscribe, bounce, quarantine, or spam
-reports takes precedence over candidate evidence. A list-specific historical
-unsubscribe does not override a later signed active state, while a current
-authoritative unsubscribe remains explicit. Re-importing the same provider
-object, list, observation, and value is idempotent by fingerprint. A signed
-confirmation is the only operation that may intentionally reactivate an
-eligible relationship, and its action must remain live and unsuperseded.
+## Authoritative audience migration
+
+A one-time, reviewed, immutable package converts approved historical consent
+into active relationships. The package is prepared offline from a frozen
+provider archive and an approved manifest, then submitted as:
+
+- `POST /v1/admin/audience-migrations` with `{ action: "preview", batch }`;
+- `POST /v1/admin/audience-migrations` with `{ action: "apply", previewId }`;
+- `GET /v1/admin/audience-migrations/:id` to inspect the job.
+
+Preview performs the exact identity and conflict checks with zero writes and
+stores the immutable plan and counts. Apply requires a tenant administrator
+and a still-current preview. Repeated apply of the same
+`batchKey + packageSha256` is idempotent. The endpoint never sends email.
+
+Identity resolution order:
+
+1. prepared `personId` plus a valid trusted identity hint or coded
+   `matchReason`;
+2. exact trusted identifier;
+3. existing provider object identifier;
+4. otherwise an unmatched person is created only when the record is
+   explicitly marked `unmatchedCreate`.
+
+Records with multiple possible owners, a verified email owned by another
+person, or a provider identifier owned by another person are held out of the
+apply set as ambiguous. They never become candidate relationships. A later
+repair uses the existing tenant-admin person and relationship tools with a
+separate confirmation audit.
+
+Relationship authority: positive authoritative consent creates or updates the
+canonical list relationship to `active`; current explicit list unsubscribe
+writes `unsubscribed`; current global or delivery suppression writes
+`suppressed`; a later existing active, withdrawn, or suppressed state wins over
+older historical evidence. Every change records source, observed time, package
+ID and hash, the provider evidence reference, and the audit action
+`authoritative_audience_migration_applied`.
+
+## Contact deliverability
+
+`person_email_deliverability` is a small indexed projection per
+`(issuer, personEmailId, channel)` with statuses `delivered`, `dropped`,
+`bounced`, `suppressed`, and `unknown`. A later outcome changes the status;
+an older observation never regresses a newer one. The row is never copied to
+`person_email.status`, no IdP route reads it, and membership/account merge and
+recovery logic must not query it.
+
+## Recipient export
+
+`GET /v1/admin/communications/exports` returns one list-specific CSV. An
+audience list exports a person only when:
+
+- the person is active;
+- the list relationship is active;
+- an email exists;
+- identity, email, global, and list suppression are absent; and
+- `person_email.status = verified` **or**
+  `person_email_deliverability.status = delivered`.
+
+The identity-verified path supports future normal opt-ins; the deliverability
+path supports the customer's approved legacy migration. Delivery is presented
+as `Delivered by HubSpot`, never as verification.
 
 ## Migration and rollback
 
 1. Record a D1 Time Travel bookmark and the deployed Worker release.
-2. Apply migrations 0011 through 0015 in immutable order; 0015 is additive and
-   has no data or email side effects.
-3. Deploy generic communication routes and the read-only profile boundary.
-4. Convert application opt-ins to `newsletterRequested` and
-   `jobsEmailRequested`; do not promote them during approval.
-5. Import a prepared, reviewed mapping as list-scoped evidence. Unverified
-   email-only matches remain separate review candidates.
-6. Run a server-selected campaign preview, verify scope and exclusions, and
-   have a tenant administrator execute the immutable snapshot.
-7. Let scheduled processing handle bounded chunks, inspect progress, and retry
-   transient rows only.
-8. Confirm selected lists with an explicit signed intent, or decline all.
-9. Export newsletter and Jobs audiences independently.
+2. Apply migrations in immutable order. 0016 adds the deliverability
+   projection and the migration job table, then removes the unused
+   re-confirmation/campaign tables behind a zero-row guard: the migration
+   aborts before dropping anything when any campaign row or campaign action
+   exists.
+3. Deploy the cleaned-up Worker, SDK, and IdP release.
+4. Preview the authoritative package, review the counts and warnings, and
+   have a tenant administrator apply it.
+5. Export Newsletter and Jobs audiences independently.
 
-Rollback the Worker before restoring D1. A rolled-back Worker must not depend
-on new campaign columns or tables. No rollback migration drops evidence,
-relationship events, import jobs, or campaign history. Prefer forward-only
-repair and the existing tenant recovery process. If read-only profile
-projections need temporary compatibility, derive them from the graph rather
-than restoring payload-based writes.
+A tenant with live re-confirmation data must not apply 0016 as-is: record the
+production counts first, and produce a targeted data migration instead of
+dropping evidence. Roll back the Worker before using D1 recovery; the new
+tables are additive and forward-only. Do not edit published migration history.
 
 ## Operator workflow
 
-Provider data is submitted to the provider-neutral evidence-import endpoint
-with a provider name, batch key, and normalized list facts. A reviewed canonical
-`personId` is accepted only by a tenant administrator and audited as a reviewed
-mapping. A prepared `personId` without identity hints must include a coded
-`matchReason`; a bare `personId` with no hint or reason is rejected and writes
-nothing. Exact trusted identifiers, provider IDs, and unique verified email
-ownership can resolve automatically; unverified or ambiguous email proposals do
-not. The HubSpot adapter accepts the 0.17 contact shape and retains its
-compatibility response. Norm does not need or retain HubSpot credentials.
+Provider data is prepared offline into a reviewed package with an authority
+block (package ID, SHA-256, approver, approval reference). A delegate cannot
+preview or apply: both operations are tenant-admin-only. Ambiguous records are
+excluded from apply and listed in the preview warnings. There is no generic
+evidence-review queue; imported records are preapproved or excluded, never
+pending.
 
-For a candidate import:
-
-1. Start or repeat an import job.
-2. Inspect list, overlap, identity, email, provider, and batch summaries.
-3. Review masked detail and explicitly map candidate evidence when needed.
-4. Preview a server-selected reconfirmation campaign and verify exclusions.
-5. Have a tenant administrator execute; a delegate cannot start production
-   sends.
-6. Inspect per-person progress and failure classes, then retry transient rows.
-7. Accept only one signed `update_preferences` or `decline_all` action.
-8. Export each confirmed list separately.
-
-Audit details contain action, list, counts, and identifiers. They do not
-contain tokens, raw contact payloads, or provider credentials.
+Audit details contain action, list, counts, package identifiers, and raw
+references. They do not contain tokens, raw contact payloads, or provider
+credentials.

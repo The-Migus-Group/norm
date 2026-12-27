@@ -18,7 +18,6 @@ import {
   ensurePersonForIdentity,
   EntityNotFoundError,
   findPersonByEmail,
-  hasLiveCommunicationPreferenceAction,
   listPeople,
   mergePeople,
   PersonActionInvalidError,
@@ -133,13 +132,6 @@ const eventRegistrationSchema = z.object({
 
 const actionSchema = z.object({
   token: z.string().min(1).max(2048),
-  selectedRelationshipIds: z.array(
-    identifierSchema,
-  ).max(200).optional().default([]),
-  selectionIntent: z.enum([
-    "update_preferences",
-    "decline_all",
-  ]).optional(),
 }).strict();
 
 const newsletterUnsubscribeSchema = z.object({
@@ -436,7 +428,7 @@ function registerAudienceCoreRoutes(
         c.env.IDP_ISSUER,
         requiredTenantId(c.env),
         parsed.data.token,
-        { secret, selectedRelationshipIds: parsed.data.selectedRelationshipIds, selectionIntent: parsed.data.selectionIntent },
+        { secret },
       );
       return c.json(confirmedActionResponse(result), 200, {
         "Cache-Control": "no-store",
@@ -862,43 +854,14 @@ async function listAdminPeople(
 
 function confirmedActionResponse(result: {
   relationshipId: string | null;
-  relationshipIds?: string[];
 }) {
   return {
     status: "confirmed" as const,
     relationshipId: result.relationshipId,
-    ...(result.relationshipIds
-      ? { relationshipIds: result.relationshipIds }
-      : {}),
   };
 }
 
-async function campaignOutboxStillLive(
-  env: AppBindings,
-  actionId: string,
-): Promise<boolean> {
-  const action = await env.APP_DB.prepare(
-    `SELECT campaignId
-     FROM person_action
-     WHERE issuer = ? AND id = ?`,
-  ).bind(env.IDP_ISSUER, actionId)
-    .first<{ campaignId: string | null }>();
-  if (!action?.campaignId) return true;
-  const campaign = await env.APP_DB.prepare(
-    `SELECT status, expiresAt
-     FROM communication_reconfirmation_campaign
-     WHERE issuer = ? AND tenantId = ? AND id = ?`,
-  ).bind(
-    env.IDP_ISSUER,
-    env.TENANT_ID,
-    action.campaignId,
-  ).first<{ status: string; expiresAt: string }>();
-  return Boolean(campaign &&
-    campaign.status === "running" &&
-    Date.parse(campaign.expiresAt) > Date.now());
-}
-
-async function claimCampaignOutboxRow(
+async function claimOutboxRow(
   env: AppBindings,
   row: PersonOutboxRow,
   now: number,
@@ -907,20 +870,7 @@ async function claimCampaignOutboxRow(
     `UPDATE person_email_outbox
      SET state = 'sending', leaseUntil = ?, updatedAt = ?
      WHERE issuer = ? AND id = ? AND state IN ('pending', 'failed')
-       AND nextAttemptAt <= ? AND (leaseUntil IS NULL OR leaseUntil <= ?)
-       AND NOT EXISTS (
-         SELECT 1
-         FROM person_action action
-         JOIN communication_reconfirmation_campaign campaign
-           ON campaign.issuer = action.issuer
-          AND campaign.id = action.campaignId
-         WHERE action.issuer = ?
-           AND action.id = person_email_outbox.actionId
-           AND (
-             campaign.status IN ('cancelled', 'expired', 'completed', 'failed')
-             OR campaign.expiresAt <= ?
-           )
-       )`,
+       AND nextAttemptAt <= ? AND (leaseUntil IS NULL OR leaseUntil <= ?)`,
   ).bind(
     now + 60_000,
     nowIso(now),
@@ -928,8 +878,6 @@ async function claimCampaignOutboxRow(
     row.id,
     now,
     now,
-    env.IDP_ISSUER,
-    nowIso(now),
   ).run();
   return claimed.meta.changes === 1;
 }
@@ -943,27 +891,12 @@ async function keepPersonEmailPending(
     `UPDATE person_email_outbox
      SET state = 'pending', nextAttemptAt = ?, leaseUntil = NULL,
          updatedAt = ?
-     WHERE issuer = ? AND id = ?
-       AND NOT EXISTS (
-         SELECT 1
-         FROM person_action action
-         JOIN communication_reconfirmation_campaign campaign
-           ON campaign.issuer = action.issuer
-          AND campaign.id = action.campaignId
-         WHERE action.issuer = ?
-           AND action.id = person_email_outbox.actionId
-           AND (
-             campaign.status IN ('cancelled', 'expired', 'completed', 'failed')
-             OR campaign.expiresAt <= ?
-           )
-       )`,
+     WHERE issuer = ? AND id = ?`,
   ).bind(
     now + 30_000,
     nowIso(now),
     env.IDP_ISSUER,
     row.id,
-    env.IDP_ISSUER,
-    nowIso(now),
   ).run();
 }
 
@@ -977,27 +910,12 @@ async function handoffPersonEmail(
     `UPDATE person_email_outbox
      SET state = 'handed_off', attemptCount = attemptCount + 1,
          leaseUntil = NULL, lastError = ?, updatedAt = ?
-     WHERE issuer = ? AND id = ?
-       AND NOT EXISTS (
-         SELECT 1
-         FROM person_action action
-         JOIN communication_reconfirmation_campaign campaign
-           ON campaign.issuer = action.issuer
-          AND campaign.id = action.campaignId
-         WHERE action.issuer = ?
-           AND action.id = person_email_outbox.actionId
-           AND (
-             campaign.status IN ('cancelled', 'expired', 'completed', 'failed')
-             OR campaign.expiresAt <= ?
-           )
-       )`,
+     WHERE issuer = ? AND id = ?`,
   ).bind(
     obsolete ? "obsolete_action" : null,
     nowIso(now),
     env.IDP_ISSUER,
     row.id,
-    env.IDP_ISSUER,
-    nowIso(now),
   ).run();
 }
 
@@ -1015,20 +933,7 @@ async function retryPersonEmail(
     `UPDATE person_email_outbox
      SET state = ?, attemptCount = attemptCount + 1,
          nextAttemptAt = ?, leaseUntil = NULL, lastError = ?, updatedAt = ?
-     WHERE issuer = ? AND id = ?
-       AND NOT EXISTS (
-         SELECT 1
-         FROM person_action action
-         JOIN communication_reconfirmation_campaign campaign
-           ON campaign.issuer = action.issuer
-          AND campaign.id = action.campaignId
-         WHERE action.issuer = ?
-           AND action.id = person_email_outbox.actionId
-           AND (
-             campaign.status IN ('cancelled', 'expired', 'completed', 'failed')
-             OR campaign.expiresAt <= ?
-           )
-       )`,
+     WHERE issuer = ? AND id = ?`,
   ).bind(
     input.terminal ? "failed" : "pending",
     input.now + input.nextAttempt,
@@ -1036,8 +941,6 @@ async function retryPersonEmail(
     nowIso(input.now),
     env.IDP_ISSUER,
     input.row.id,
-    env.IDP_ISSUER,
-    nowIso(input.now),
   ).run();
 }
 
@@ -1051,7 +954,6 @@ async function processOnePersonEmailOutbox(
     const message = await buildPersonEmailDispatchMessage(env, row);
     const dispatch = dependencies.dispatchEmail ?? dispatchPersonEmail;
     const receipt = await dispatch(env, message);
-    if (!(await campaignOutboxStillLive(env, row.actionId))) return;
     if (receipt?.pending) {
       await keepPersonEmailPending(env, row, now);
       return;
@@ -1085,7 +987,7 @@ export async function flushPersonEmailOutbox(
   const now = Date.now();
   const rows = await readPersonEmailOutbox(env.APP_DB, env.IDP_ISSUER, now, onlyActionId);
   for (const row of rows) {
-    if (!(await claimCampaignOutboxRow(env, row, now))) continue;
+    if (!(await claimOutboxRow(env, row, now))) continue;
     await processOnePersonEmailOutbox(env, dependencies, row, now);
   }
 }
@@ -1160,13 +1062,6 @@ async function requestRelationshipConfirmation(
       source: input.source,
     },
   );
-  if (await hasLiveCommunicationPreferenceAction(
-    c.env.APP_DB,
-    c.env.IDP_ISSUER,
-    relationship.id,
-  )) {
-    return;
-  }
   actionSecret(c.env);
   publicAppOrigin(c.env);
   const recent = await c.env.APP_DB.prepare(
@@ -1653,13 +1548,6 @@ async function issueNewsletterConfirmationIfDue(
   relationship: PersonRelationshipRecord,
   email: PersonEmailRecord,
 ): Promise<"request" | "resend" | null> {
-  if (await hasLiveCommunicationPreferenceAction(
-    c.env.APP_DB,
-    c.env.IDP_ISSUER,
-    relationship.id,
-  )) {
-    return null;
-  }
   actionSecret(c.env);
   publicAppOrigin(c.env);
   const hadPriorAction = await c.env.APP_DB.prepare(
@@ -1713,20 +1601,6 @@ function newsletterConfirmationActionStatements(
            AND purpose = 'confirm_relationship'
            AND consumedAt IS NULL AND cancelledAt IS NULL
            AND createdAt > ?
-       )
-       AND NOT EXISTS (
-         SELECT 1 FROM person_action preference
-         WHERE preference.issuer = person_relationship.issuer
-           AND preference.purpose = 'confirm_communication_preferences'
-           AND preference.consumedAt IS NULL
-           AND preference.cancelledAt IS NULL
-           AND preference.expiresAt > ?
-           AND EXISTS (
-             SELECT 1 FROM json_each(
-               preference.payloadJson, '$.relationshipIds'
-             ) selected
-             WHERE selected.value = person_relationship.id
-           )
        )`,
   ).bind(
     actionId,
@@ -1740,7 +1614,6 @@ function newsletterConfirmationActionStatements(
     c.env.IDP_ISSUER,
     relationship.id,
     cutoff,
-    createdAt,
   );
   return [
     c.env.APP_DB.prepare(
@@ -1962,8 +1835,7 @@ async function dispatchedRecipientIsLive(
     `SELECT
        p.status AS personStatus,
        e.status AS emailStatus,
-       r.status AS relationshipStatus,
-       a.campaignId
+       r.status AS relationshipStatus
      FROM person_action a
      JOIN person p ON p.issuer = a.issuer AND p.id = a.personId
      JOIN person_email e ON e.issuer = a.issuer AND e.id = a.personEmailId
@@ -1975,19 +1847,11 @@ async function dispatchedRecipientIsLive(
       personStatus: string;
       emailStatus: string;
       relationshipStatus: string | null;
-      campaignId: string | null;
     }>();
-  if (!recipient ||
-      recipient.personStatus !== "active" ||
-      recipient.emailStatus === "suppressed" ||
-      recipient.emailStatus === "merged") {
-    return false;
-  }
-  if (!recipient.campaignId) return true;
-  return !recipient.relationshipStatus ||
-    !["active", "unsubscribed", "suppressed", "withdrawn"].includes(
-      recipient.relationshipStatus,
-    );
+  return Boolean(recipient &&
+    recipient.personStatus === "active" &&
+    recipient.emailStatus !== "suppressed" &&
+    recipient.emailStatus !== "merged");
 }
 
 async function buildPersonEmailDispatchMessage(
@@ -1997,7 +1861,7 @@ async function buildPersonEmailDispatchMessage(
   const action = await env.APP_DB.prepare(
     `SELECT a.id, a.personId, a.personEmailId, a.relationshipId, a.purpose,
        a.targetStatus, a.payloadJson, a.expiresAt, a.consumedAt, a.cancelledAt,
-       a.campaignId, a.createdAt, r.relationType, r.entityCollection, r.entityId
+       a.createdAt, r.relationType, r.entityCollection, r.entityId
      FROM person_action a
      LEFT JOIN person_relationship r
        ON r.issuer = a.issuer AND r.id = a.relationshipId
@@ -2009,9 +1873,6 @@ async function buildPersonEmailDispatchMessage(
   }>();
   if (!action || action.consumedAt || action.cancelledAt ||
       Date.parse(action.expiresAt) <= Date.now()) {
-    throw new PersonActionInvalidError();
-  }
-  if (!(await campaignOutboxStillLive(env, action.id))) {
     throw new PersonActionInvalidError();
   }
   if (!(await dispatchedRecipientIsLive(env, action.id))) {

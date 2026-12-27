@@ -164,7 +164,8 @@ design flexible when a new workflow appears.
 | `person_action` | Is this one-time email proof still valid and unused? | person, email, purpose, target state, expiry | Durable consent by itself |
 | `person_evidence` | What did an external provider or migration report, without treating it as consent? | provider, object, evidence kind, observation, fingerprint, review state | Relationship activation |
 | `person_import_job` | Which provider evidence batch completed, duplicated, or failed? | provider, counts, protected source reference, audit time | Raw provider credentials or contact payloads |
-| `communication_reconfirmation_job` | Which candidate scope was previewed and queued for confirmation? | selected person IDs, lists, counts, retry state | Consent without a signed action |
+| `person_email_deliverability` | What was the latest delivery outcome for this contact email? | status, source, last outcome time, provider reference | Identity verification or consent |
+| `audience_migration_job` | Which reviewed package was previewed or applied? | package ID/hash, batch key, counts, applied state | Consent without the reviewed package authority |
 | `payment_record` | Which provider payment exists and how is it reconciled? | provider IDs, amount, currency, status, person, relationship | Whether a donor is a member |
 | `payment_event` | Has this provider event already been processed? | provider, provider event ID | Person identity |
 

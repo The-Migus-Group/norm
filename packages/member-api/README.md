@@ -42,17 +42,9 @@ D1 database. It is separate from the Norm IdP identity database.
 | `DELETE /v1/admin/members/:subject` | Tenant admin | delete membership authorization and erase its identity while retaining unrelated person relations |
 | `GET /v1/admin/applications` | Delegate/tenant admin | list applications |
 | `PATCH /v1/admin/applications/:id` | Delegate/tenant admin | correct a pending application's details |
-| `POST /v1/admin/evidence-imports` | Delegate admin for 0.17 imports; tenant admin for prepared imports | import compatibility or prepared provider evidence as candidates, suppressions, or review proposals |
-| `POST /v1/admin/communication-evidence-imports` | Tenant admin | import list-scoped provider-neutral communication evidence |
-| `GET /v1/admin/evidence-imports` | Delegate/tenant admin | list evidence import batches and counts |
-| `GET /v1/admin/evidence-imports/:id` | Delegate/tenant admin | read evidence-import job status |
-| `GET /v1/admin/communications/candidates` | Delegate/tenant admin | list evidence-backed reconfirmation candidates |
-| `GET /v1/admin/communications/suppressions` | Delegate/tenant admin | list authoritative communication suppressions |
-| `GET /v1/admin/communications/summary` | Delegate/tenant admin | read list, overlap, identity, email, evidence, and export summaries |
-| `GET /v1/admin/communications/reconciliation` | Delegate/tenant admin | page through masked reconciliation review details |
-| `POST/GET /v1/admin/communications/reconfirmations...` | Delegate preview/read; tenant-admin execute/retry | compatibility preview, execute, inspect, or retry reconfirmation |
-| `POST/GET /v1/admin/communications/reconfirmation-campaigns...` | Delegate preview/read; tenant-admin execute/retry/cancel | create immutable previews and process or cancel server-selected campaigns asynchronously |
-| `GET /v1/admin/communications/exports` | Delegate/tenant admin | export one active, verified recipient audience as HubSpot-compatible CSV JSON |
+| `POST /v1/admin/audience-migrations` | Tenant admin | preview an approved authoritative migration package or apply a current preview; never sends email |
+| `GET /v1/admin/audience-migrations/:id` | Tenant admin | inspect an audience migration preview or apply job |
+| `GET /v1/admin/communications/exports` | Delegate/tenant admin | export one active audience list as HubSpot-compatible CSV JSON, including consent/deliverability basis counts |
 | `POST /v1/admin/applications/:id` | Delegate/tenant admin | approve or reject |
 | `GET /v1/admin/audit` | Delegate/tenant admin | cursor-paginated audit records |
 | `GET /v1/admin/sessions` | Delegate/tenant admin | cursor-paginated application sessions |
@@ -325,24 +317,31 @@ integration is authoritative here; Norm's relationship remains the
 provider-neutral source of truth.
 
 The 0012 migration repairs newsletter projections, 0013 removes
-application-payload newsletter projection, and 0014 adds evidence/import jobs,
-reconfirmation jobs, and the same read-only treatment for Jobs Email.
-Migration 0015 adds list scope to evidence and asynchronous campaign snapshot,
-person-state, and uniqueness tables. It is schema-only: upgrade alone does not
-merge people, verify email, change relationships, or send mail.
+application-payload newsletter projection, and 0014 adds evidence/import jobs
+with the same read-only treatment for Jobs Email. Migration 0015 remains in
+history for databases that already applied it; its re-confirmation/campaign
+tables are unused in this release. Migration 0016 adds the
+contact-deliverability projection and the audience-migration job table, then
+removes those unused tables behind a zero-row guard: it aborts before dropping
+anything when any campaign row or `person_action.campaignId` value exists.
 
-Before applying 0015, record the D1 Time Travel bookmark and deployed Worker
-release. Deploy the migration before the Worker that depends on it. Roll back
-the Worker before using D1 recovery; the additive tables and columns remain
-forward-only evidence. Do not drop or replay them in a rollback.
+Before applying 0016, record the D1 Time Travel bookmark and deployed Worker
+release, and record the production counts for
+`communication_reconfirmation_campaign`,
+`communication_reconfirmation_campaign_person`,
+`communication_reconfirmation_job`, and `person_action` rows with a campaign.
+A tenant with any of those rows must produce a targeted data migration
+instead of applying the cleanup. Deploy the migration before the Worker that
+depends on it. Roll back the Worker before using D1 recovery; the new tables
+are additive and forward-only. Do not drop or replay them in a rollback.
 
-Prepared evidence imports accept reviewed canonical person mappings but never
-merge on unverified email alone. Campaign preview snapshots are immutable and
-tenant-scoped; execution is tenant-admin-only, bounded, idempotent, and
-processed by the scheduled Worker in chunks. A campaign signed action requires
-an explicit `update_preferences` or `decline_all` intent. Delivery remains
-blocked for suppressed, unsubscribed, active, review-pending, or ambiguous
-targets.
+Authoritative audience migrations are tenant-admin-only. A prepared
+`personId` requires a supporting identity hint or a coded `matchReason`.
+Ambiguous records are excluded from apply rather than queued for review, and
+provider delivery creates contact deliverability only — it never verifies an
+email or matches an identity. Recipient exports accept identity verification
+or current HubSpot delivery, and label the latter as delivered by the
+provider.
 
 ## Data export
 
