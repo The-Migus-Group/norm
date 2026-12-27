@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.19.0](https://github.com/The-Migus-Group/norm/compare/v0.18.0...v0.19.0) (2026-12-27)
+
+
+### ⚠ BREAKING CHANGES
+
+* replace re-consent engine with authoritative audience migration ([#32](https://github.com/The-Migus-Group/norm/issues/32))
+
+### Features
+
+* replace re-consent engine with authoritative audience migration ([#32](https://github.com/The-Migus-Group/norm/issues/32)) ([1ce56a0](https://github.com/The-Migus-Group/norm/commit/1ce56a02fe7f67505d06c8f08c71ad47de482717))
+
 ## [0.18.0](https://github.com/The-Migus-Group/norm/compare/v0.17.0...v0.18.0) (2026-12-26)
 
 
