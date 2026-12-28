@@ -248,6 +248,138 @@ function migrationRecord(overrides: Record<string, unknown> = {}) {
 afterEach(() => vi.unstubAllGlobals());
 
 describe("generic communications", () => {
+  it("lists communication audiences while skipping legacy corpus entities", async () => {
+    const database = sqliteDatabase();
+    await publishList(database, "monthly", "newsletter_subscriber");
+    // Legacy migrated corpus row: a published list entity without the generic
+    // communication envelope must not break the whole listing route.
+    await database.prepare(
+      `INSERT INTO norm_entity (
+         id, issuer, tenantId, collection, status, dataJson,
+         createdAt, updatedAt, createdBy
+       ) VALUES (?, ?, ?, ?, 'published', ?, ?, ?, 'test')`,
+    ).bind(
+      "legacy-newsletter",
+      issuer,
+      tenantId,
+      "lists",
+      JSON.stringify({
+        name: "WID members newsletter",
+        slug: "wid-general-members-list",
+        legacyState: "stale_2026_11_10_projection",
+      }),
+      now,
+      now,
+    ).run();
+    const invalidRows = [
+      ["malformed-newsletter", "newsletters", "{"],
+      ["array-newsletter", "newsletters", JSON.stringify(["legacy"])],
+      ["invalid-relation", "lists", JSON.stringify({
+        communication: { relationType: "broadcast" },
+      })],
+    ] as const;
+    for (const [id, collection, dataJson] of invalidRows) {
+      await database.prepare(
+        `INSERT INTO norm_entity (
+           id, issuer, tenantId, collection, status, dataJson,
+           createdAt, updatedAt, createdBy
+         ) VALUES (?, ?, ?, ?, 'published', ?, ?, ?, 'test')`,
+      ).bind(id, issuer, tenantId, collection, dataJson, now, now).run();
+    }
+    const app = createApp({
+      verifier: async () => identity("admin"),
+    });
+    const response = await request(
+      app,
+      database,
+      "GET",
+      "/v1/communications/lists",
+    );
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({
+      lists: [
+        {
+          collection: "communication_lists",
+          id: "monthly",
+          relationType: "newsletter_subscriber",
+          displayName: "monthly",
+        },
+      ],
+    });
+  });
+
+  it("lists newsletters without a configured relation type using the default", async () => {
+    const database = sqliteDatabase();
+    await database.prepare(
+      `INSERT INTO norm_entity (
+         id, issuer, tenantId, collection, status, dataJson,
+         createdAt, updatedAt, createdBy
+       ) VALUES ('fallback', ?, ?, 'newsletters', 'published', ?, ?, ?, 'test')`,
+    ).bind(
+      issuer,
+      tenantId,
+      JSON.stringify({ name: "Fallback newsletter" }),
+      now,
+      now,
+    ).run();
+    const app = createApp({
+      verifier: async () => identity("admin"),
+    });
+    const response = await request(
+      app,
+      database,
+      "GET",
+      "/v1/communications/lists",
+    );
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({
+      lists: [
+        {
+          collection: "newsletters",
+          id: "fallback",
+          relationType: "newsletter_subscriber",
+          displayName: "Fallback newsletter",
+        },
+      ],
+    });
+  });
+
+  it("returns communication_not_found for invalid single-list targets", async () => {
+    const database = sqliteDatabase();
+    const invalidRows = [
+      ["malformed", "{"],
+      ["array", JSON.stringify(["legacy"])],
+      ["missing-relation", JSON.stringify({ name: "Missing relation" })],
+      ["invalid-relation", JSON.stringify({
+        communication: { relationType: "broadcast" },
+      })],
+    ] as const;
+    for (const [id, dataJson] of invalidRows) {
+      await database.prepare(
+        `INSERT INTO norm_entity (
+           id, issuer, tenantId, collection, status, dataJson,
+           createdAt, updatedAt, createdBy
+         ) VALUES (?, ?, ?, 'communication_lists', 'published', ?, ?, ?, 'test')`,
+      ).bind(id, issuer, tenantId, dataJson, now, now).run();
+    }
+
+    const app = createApp({
+      verifier: async () => identity("subscriber"),
+    });
+    for (const [id] of invalidRows) {
+      const response = await request(
+        app,
+        database,
+        "GET",
+        `/v1/communications/me/communication_lists/${id}`,
+      );
+      expect(response.status).toBe(404);
+      await expect(response.json()).resolves.toEqual({
+        error: "communication_not_found",
+      });
+    }
+  });
+
   it("confirms and withdraws two lists independently without membership", async () => {
     const database = sqliteDatabase();
     await publishList(database, "monthly", "newsletter_subscriber");
