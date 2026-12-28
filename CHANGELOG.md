@@ -1,13 +1,5 @@
 # Changelog
 
-## 0.19.3 (2026-12-28)
-
-### Bug Fixes
-
-* export every active audience consent recipient, including unknown and absent delivery evidence
-* normalize communication list response fields in the app SDK
-* publish the active-consent export fix for WiD production
-
 ## [0.19.2](https://github.com/The-Migus-Group/norm/compare/v0.19.2...v0.19.2) (2026-12-28)
 
 
