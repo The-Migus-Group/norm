@@ -1087,7 +1087,7 @@ describe("generic communications", () => {
     });
   });
 
-  it("exports identity-verified or provider-delivered audiences only", async () => {
+  it("exports every active consent recipient with identity and delivery labels", async () => {
     const database = sqliteDatabase();
     await seedAdmin(database);
     await publishList(database, "monthly", "newsletter_subscriber");
@@ -1095,6 +1095,7 @@ describe("generic communications", () => {
     const rows = [
       ["verified-subscriber", "verified", null, "verified"],
       ["delivered-subscriber", "unverified", "delivered", "delivered_by_provider"],
+      ["active-consent-subscriber", "unverified", null, "active_consent"],
       ["bounced-subscriber", "unverified", "bounced", null],
       ["suppressed-subscriber", "suppressed", "delivered", null],
       ["undelivered-subscriber", "unverified", null, null],
@@ -1157,15 +1158,25 @@ describe("generic communications", () => {
     );
     expect(response.status).toBe(200);
     const exportPayload = (await response.json()) as Record<string, unknown>;
-    expect(exportPayload.count).toBe(2);
+    expect(exportPayload.count).toBe(4);
     expect(exportPayload.identityVerifiedCount).toBe(1);
     expect(exportPayload.deliveredByProviderCount).toBe(1);
     expect((exportPayload.recipients as Array<{ personId: string }>).map(
       (recipient: { personId: string }) => recipient.personId,
-    ).sort()).toEqual(["delivered-subscriber", "verified-subscriber"]);
+    ).sort()).toEqual([
+      "active-consent-subscriber",
+      "delivered-subscriber",
+      "undelivered-subscriber",
+      "verified-subscriber",
+    ]);
     expect((exportPayload.recipients as Array<{ basis: string }>).map(
       (recipient) => recipient.basis,
-    ).sort()).toEqual(["delivered_by_provider", "verified"]);
+    ).sort()).toEqual([
+      "active_consent",
+      "active_consent",
+      "delivered_by_provider",
+      "verified",
+    ]);
     expect(exportPayload.content).toContain("delivered-subscriber@example.com");
     expect(exportPayload.content).not.toContain("bounced-subscriber@example.com");
   });

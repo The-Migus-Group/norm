@@ -166,6 +166,15 @@ export interface CommunicationList extends CommunicationListReference {
   displayName: string | null;
 }
 
+interface CommunicationListResponse {
+  collection?: string;
+  id?: string;
+  listCollection?: string;
+  listId?: string;
+  relationType: string;
+  displayName: string | null;
+}
+
 export type CommunicationSubscriptionStatus =
   | "none"
   | "candidate"
@@ -197,7 +206,7 @@ export interface CommunicationRecipientExport {
     personId: string;
     displayName: string | null;
     email: string;
-    basis: "verified" | "delivered_by_provider";
+    basis: "verified" | "delivered_by_provider" | "active_consent";
   }>;
   content: string;
 }
@@ -450,7 +459,21 @@ export class RelationshipsClient {
   }
 
   communicationLists(): Promise<{ lists: CommunicationList[] }> {
-    return this.api.get("/v1/communications/lists");
+    return this.api
+      .get<{ lists: CommunicationListResponse[] }>("/v1/communications/lists")
+      .then(({ lists }) => ({
+        lists: lists.flatMap((list) => {
+          const listCollection = list.listCollection ?? list.collection;
+          const listId = list.listId ?? list.id;
+          if (!listCollection || !listId) return [];
+          return [{
+            listCollection,
+            listId,
+            relationType: list.relationType,
+            displayName: list.displayName,
+          }];
+        }),
+      }));
   }
 
   communicationState(

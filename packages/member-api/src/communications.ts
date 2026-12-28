@@ -660,7 +660,8 @@ async function exportCommunicationRecipients(
   const rows = await c.env.APP_DB.prepare(
     `SELECT p.id AS personId, p.displayName, e.email,
        CASE WHEN e.status = 'verified' THEN 'verified'
-         ELSE 'delivered_by_provider' END AS basis
+         ELSE CASE WHEN d.status = 'delivered' THEN 'delivered_by_provider'
+           ELSE 'active_consent' END END AS basis
      FROM person_relationship r
      JOIN person p
        ON p.issuer = r.issuer AND p.id = r.personId
@@ -681,7 +682,12 @@ async function exportCommunicationRecipients(
            AND suppressed.status = 'suppressed'
            AND suppressed.supersededById IS NULL
        )
-       AND (e.status = 'verified' OR d.status = 'delivered')
+         AND (
+           e.status = 'verified'
+           OR d.status = 'delivered'
+           OR d.status = 'unknown'
+           OR d.status IS NULL
+         )
      ORDER BY p.id, e.email`,
   ).bind(
     requiredTenantId(c.env),
