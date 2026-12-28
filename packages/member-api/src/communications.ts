@@ -171,7 +171,10 @@ async function listCommunicationLists(
      WHERE issuer = ? AND tenantId = ? AND status = 'published'
        AND (
          collection = 'newsletters' OR
-         json_extract(dataJson, '$.communication.relationType') IS NOT NULL
+         (
+           json_valid(dataJson) AND
+           json_extract(dataJson, '$.communication.relationType') IS NOT NULL
+         )
        )
      ORDER BY collection, id`,
   ).bind(c.env.IDP_ISSUER, requiredTenantId(c.env)).all<{
@@ -179,25 +182,39 @@ async function listCommunicationLists(
     id: string;
     dataJson: string;
   }>();
-  return rows.results.map(toCommunicationList);
+  const lists: CommunicationList[] = [];
+  for (const row of rows.results) {
+    const list = parseCommunicationList(row);
+    if (list) lists.push(list);
+  }
+  return lists;
 }
 
-function toCommunicationList(row: {
+function parseCommunicationList(row: {
   collection: string;
   id: string;
   dataJson: string;
-}): CommunicationList {
-  const data = JSON.parse(row.dataJson) as Record<string, unknown>;
+}): CommunicationList | null {
+  let data: Record<string, unknown>;
+  try {
+    const parsed = JSON.parse(row.dataJson) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+    data = parsed as Record<string, unknown>;
+  } catch {
+    return null;
+  }
   const communication =
     data.communication && typeof data.communication === "object"
       ? data.communication as Record<string, unknown>
       : {};
   const configuredType = slug.safeParse(communication.relationType);
+  // Legacy corpus collections (for example migrated `lists` rows) predate the
+  // generic communication model and are not routable audiences.
   if (
     (!configuredType.success && row.collection !== "newsletters") ||
     (configuredType.success && !configuredType.data.endsWith("_subscriber"))
   ) {
-    throw new CommunicationNotFoundError();
+    return null;
   }
   const relationType = configuredType.success
     ? configuredType.data
@@ -455,7 +472,9 @@ async function requireCommunicationList(
     id,
   ).first<{ collection: string; id: string; dataJson: string }>();
   if (!row) throw new CommunicationNotFoundError();
-  return toCommunicationList(row);
+  const list = parseCommunicationList(row);
+  if (!list) throw new CommunicationNotFoundError();
+  return list;
 }
 
 function requireConfiguredCollection(

@@ -58,7 +58,17 @@ const DELEGATE = "delegate-subject";
 const MEMBER = "member-subject";
 const DISABLED = "disabled-subject";
 
-const collectionConfig = JSON.stringify({
+const collectionConfig: {
+  jobs: {
+    publicRead: boolean;
+    publicFields: string[];
+    schema: Record<string, unknown>;
+  };
+  members_only: {
+    publicRead: boolean;
+    publicFields: string[];
+  };
+} = {
   jobs: {
     publicRead: true,
     publicFields: ["title", "location", "closes", "workMode"],
@@ -77,7 +87,7 @@ const collectionConfig = JSON.stringify({
     publicRead: false,
     publicFields: [],
   },
-});
+};
 
 function env(database: D1Database) {
   return {
@@ -86,7 +96,7 @@ function env(database: D1Database) {
     ENVIRONMENT: "development",
     IDP_ISSUER: ISSUER,
     TENANT_ID: "example",
-    ENTITY_COLLECTIONS_JSON: collectionConfig,
+    ENTITY_COLLECTIONS_JSON: JSON.stringify(collectionConfig),
     MEMBER_API_ORIGIN: ORIGIN,
     SESSION_ACCESS_SECONDS: "900",
     SESSION_REFRESH_SECONDS: "2592000",
@@ -347,6 +357,39 @@ describe("entity collections", () => {
     });
     expect(invalid.status).toBe(422);
 
+    // A `$schema` declaration in the collection configuration must not make
+    // Ajv validate the schema against the JSON-Schema meta-schema, which
+    // breaks the whole collection route in the Workers runtime.
+    const original = collectionConfig.jobs.schema;
+    collectionConfig.jobs.schema = {
+      ...original,
+      $schema: "http://json-schema.org/draft-07/schema#",
+    };
+    try {
+      const created = await request("POST", "/v1/collections/jobs", {
+        subject: ROOT,
+        body: {
+          data: { title: "Ref", workMode: "remote", closes: "2026-12-31" },
+        },
+      });
+      expect(created.status).toBe(201);
+    } finally {
+      collectionConfig.jobs.schema = original;
+    }
+
+    collectionConfig.jobs.schema = { $ref: "#/definitions/missing" };
+    try {
+      const invalidCompile = await request("POST", "/v1/collections/jobs", {
+        subject: ROOT,
+        body: {
+          data: { title: "Invalid", workMode: "remote", closes: "2026-12-31" },
+        },
+      });
+      expect(invalidCompile.status).toBe(503);
+    } finally {
+      collectionConfig.jobs.schema = original;
+    }
+
     const privateCollection = await request(
       "GET",
       "/v1/collections/members_only",
@@ -433,6 +476,7 @@ describe("entity collections", () => {
        ORDER BY createdAt`,
     ).all<{ action: string }>();
     expect(audit.results.map((row) => row.action)).toEqual([
+      "entity_created",
       "entity_created",
       "entity_archived",
       "entity_purged",

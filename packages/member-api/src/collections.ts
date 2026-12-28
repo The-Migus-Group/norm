@@ -815,12 +815,20 @@ function validateEntityData(
   if (!definition.schema) return true;
   let validate: ValidateFunction;
   try {
+    // Ajv validates every compiled schema against its bundled draft-07
+    // meta-schema by default, and that meta-schema's own compile fails inside
+    // the Workers runtime. Skip meta-validation entirely: collection schemas
+    // are trusted tenant configuration, and stripping `$schema` keeps the
+    // compiled subject deterministic.
+    const schema = JSON.parse(JSON.stringify(definition.schema)) as object;
+    delete (schema as Record<string, unknown>).$schema;
     const ajv = new Ajv({
       allErrors: false,
       strict: false,
       validateFormats: false,
+      meta: false,
     });
-    validate = ajv.compile(definition.schema);
+    validate = ajv.compile(schema);
   } catch (error) {
     console.error("entity_schema_configuration_invalid", {
       outcome: "failure",
