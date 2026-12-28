@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.19.1](https://github.com/The-Migus-Group/norm/compare/v0.19.0...v0.19.1) (2026-12-28)
+
+
+### Bug Fixes
+
+* harden audience routes for 0.19.1 ([#34](https://github.com/The-Migus-Group/norm/issues/34)) ([cbb5147](https://github.com/The-Migus-Group/norm/commit/cbb5147e207c15f0cd815ff4c0ed7f9a70897eb8))
+
 ## [0.19.0](https://github.com/The-Migus-Group/norm/compare/v0.18.0...v0.19.0) (2026-12-27)
 
 
