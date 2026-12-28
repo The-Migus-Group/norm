@@ -206,7 +206,7 @@ export interface CommunicationRecipientExport {
     personId: string;
     displayName: string | null;
     email: string;
-    basis: "verified" | "delivered_by_provider";
+    basis: "verified" | "delivered_by_provider" | "active_consent";
   }>;
   content: string;
 }
