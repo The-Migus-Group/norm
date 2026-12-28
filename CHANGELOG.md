@@ -1,5 +1,34 @@
 # Changelog
 
+## [0.19.2](https://github.com/The-Migus-Group/norm/compare/v0.19.3...v0.19.2) (2026-12-28)
+
+
+### ⚠ BREAKING CHANGES
+
+* replace re-consent engine with authoritative audience migration ([#32](https://github.com/The-Migus-Group/norm/issues/32))
+
+### Features
+
+* add canonical people workflows and self-hosting ([#8](https://github.com/The-Migus-Group/norm/issues/8)) ([80e1aca](https://github.com/The-Migus-Group/norm/commit/80e1aca49f24ff604f7164e93794a0db2527ddd0))
+* add composable person collection exports ([4855093](https://github.com/The-Migus-Group/norm/commit/48550931d0e77165f67d58702a72df2f982498ac))
+* compose communication consent and evidence ([#26](https://github.com/The-Migus-Group/norm/issues/26)) ([069a5a3](https://github.com/The-Migus-Group/norm/commit/069a5a305a0ec2b84bfb9034800f9138fe32a04c))
+* prepare 0.18.0 reconfirmation release ([#29](https://github.com/The-Migus-Group/norm/issues/29)) ([0f642a0](https://github.com/The-Migus-Group/norm/commit/0f642a04c8a3d8ecd419a178f12b8e6c68b1dfe4))
+* replace re-consent engine with authoritative audience migration ([#32](https://github.com/The-Migus-Group/norm/issues/32)) ([1ce56a0](https://github.com/The-Migus-Group/norm/commit/1ce56a02fe7f67505d06c8f08c71ad47de482717))
+* revise newsletter consent lifecycle ([ef60737](https://github.com/The-Migus-Group/norm/commit/ef6073700759c3df532c4e068e2444bbe4ed4a3e))
+
+
+### Bug Fixes
+
+* harden audience routes for 0.19.1 ([#34](https://github.com/The-Migus-Group/norm/issues/34)) ([cbb5147](https://github.com/The-Migus-Group/norm/commit/cbb5147e207c15f0cd815ff4c0ed7f9a70897eb8))
+* publish verified live tenant path ([#16](https://github.com/The-Migus-Group/norm/issues/16)) ([124aef0](https://github.com/The-Migus-Group/norm/commit/124aef053a6b19246dca972c617cd88e1790f9df))
+* release active consent audience exports ([#41](https://github.com/The-Migus-Group/norm/issues/41)) ([cd77cb7](https://github.com/The-Migus-Group/norm/commit/cd77cb7e4ef525facf5b6e2fc3489f6deca4e6f1))
+* replace eval-based entity schema validation ([#36](https://github.com/The-Migus-Group/norm/issues/36)) ([2ba09c8](https://github.com/The-Migus-Group/norm/commit/2ba09c8866ca471bcec4200d7566ce5d2f2a5eea))
+
+
+### Miscellaneous Chores
+
+* prepare 0.19.2 patch release ([#38](https://github.com/The-Migus-Group/norm/issues/38)) ([98b64c1](https://github.com/The-Migus-Group/norm/commit/98b64c1a8608b65affdfa4a820ec190cef58cda9))
+
 ## [0.19.2](https://github.com/The-Migus-Group/norm/compare/v0.19.2...v0.19.2) (2026-12-28)
 
 
