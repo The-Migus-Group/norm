@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.19.3](https://github.com/The-Migus-Group/norm/compare/v0.19.2...v0.19.3) (2026-12-28)
+
+
+### Bug Fixes
+
+* publish 0.19.3 active consent exports ([#45](https://github.com/The-Migus-Group/norm/issues/45)) ([52b4b86](https://github.com/The-Migus-Group/norm/commit/52b4b861456da3dd0161792048efac79675a7585))
+* publish active consent audience exports ([#43](https://github.com/The-Migus-Group/norm/issues/43)) ([759b739](https://github.com/The-Migus-Group/norm/commit/759b7392ab915a616197dfc7baa8fba39c491343))
+* release active consent audience exports ([#41](https://github.com/The-Migus-Group/norm/issues/41)) ([cd77cb7](https://github.com/The-Migus-Group/norm/commit/cd77cb7e4ef525facf5b6e2fc3489f6deca4e6f1))
+* reset release state for 0.19.3 ([#49](https://github.com/The-Migus-Group/norm/issues/49)) ([15db4a4](https://github.com/The-Migus-Group/norm/commit/15db4a49c11cc5da7fab24e16d905c8ee523fad5))
+
 ## [0.19.2](https://github.com/The-Migus-Group/norm/compare/v0.19.2...v0.19.2) (2026-12-28)
 
 
