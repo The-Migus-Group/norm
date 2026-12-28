@@ -157,7 +157,16 @@ describe("RelationshipsClient", () => {
   });
 
   it("exposes generic communication and audience migration workflows", async () => {
-    api.get.mockResolvedValue({});
+    api.get.mockResolvedValue({
+      lists: [
+        {
+          collection: "communication_lists",
+          id: "jobs",
+          relationType: "jobs_email_subscriber",
+          displayName: "Sponsor Job Board emails",
+        },
+      ],
+    });
     api.post.mockResolvedValue({});
     api.patch.mockResolvedValue({});
     api.delete.mockResolvedValue({});
@@ -166,7 +175,16 @@ describe("RelationshipsClient", () => {
       listCollection: "communication_lists",
       listId: "jobs",
     };
-    await client.communicationLists();
+    await expect(client.communicationLists()).resolves.toEqual({
+      lists: [
+        {
+          listCollection: "communication_lists",
+          listId: "jobs",
+          relationType: "jobs_email_subscriber",
+          displayName: "Sponsor Job Board emails",
+        },
+      ],
+    });
     expect(api.get).toHaveBeenLastCalledWith("/v1/communications/lists");
 
     await client.communicationState(reference);
