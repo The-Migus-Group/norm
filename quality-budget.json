@@ -9,13 +9,6 @@
   },
   "allowances": [
     {
-      "file": "packages/app-sdk/src/api-client.ts",
-      "rule": "complexity",
-      "metrics": [
-        20
-      ]
-    },
-    {
       "file": "packages/app-sdk/src/oidc.ts",
       "rule": "complexity",
       "metrics": [

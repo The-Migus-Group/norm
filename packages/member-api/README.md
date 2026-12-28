@@ -186,6 +186,12 @@ Schema:
 }
 ```
 
+Entity schemas are interpreted without runtime code generation. The supported
+closed vocabulary is `type` (including union arrays), `required`, `properties`,
+`const`, `enum`, `minLength`, `minItems`, `additionalProperties`, and `items`.
+Unsupported keywords make the collection route unavailable until its manifest
+is corrected; invalid entity data returns `422 invalid_record`.
+
 Anonymous and member requests only see `published` entities. Anonymous reads
 receive only configured public fields; active members receive the full `data`
 object. Active delegate and tenant administrators see every lifecycle state

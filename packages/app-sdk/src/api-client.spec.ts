@@ -72,6 +72,45 @@ describe("ApiClient", () => {
     expect(init?.body).toBe('{"name":"WiD"}');
   });
 
+  it("keeps auto mutations token-optional for public endpoints", async () => {
+    const fetchImpl = vi
+      .fn<typeof fetch>()
+      .mockResolvedValue(Response.json({ ok: true }));
+    const client = new ApiClient({
+      baseUrl: "https://api.example.com",
+      getAccessToken: async () => null,
+      fetchImpl,
+    });
+
+    await client.post("/v1/public/action", { value: true });
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    expect(
+      new Headers(fetchImpl.mock.calls[0]?.[1]?.headers).has("Authorization"),
+    ).toBe(false);
+  });
+
+  it("does not send explicitly required mutations without a token", async () => {
+    const fetchImpl = vi.fn<typeof fetch>();
+    const client = new ApiClient({
+      baseUrl: "https://api.example.com",
+      getAccessToken: async () => null,
+      fetchImpl,
+    });
+
+    await expect(
+      client.post(
+        "/v1/membership/applications",
+        { firstName: "Ada" },
+        { auth: "required" },
+      ),
+    ).rejects.toMatchObject({
+      name: "ApiClientError",
+      status: 401,
+      code: "unauthorized",
+    } satisfies Partial<ApiClientError>);
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
   it("surfaces explicit API errors", async () => {
     const client = new ApiClient({
       baseUrl: "https://api.example.com",

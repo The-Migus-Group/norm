@@ -1,7 +1,7 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { VerifiedIdentity } from "./auth.js";
 import { createApp } from "./worker.js";
 
@@ -88,6 +88,8 @@ const collectionConfig: {
     publicFields: [],
   },
 };
+
+afterEach(() => vi.restoreAllMocks());
 
 function env(database: D1Database) {
   return {
@@ -348,6 +350,7 @@ describe("entity collections", () => {
   });
 
   it("validates schemas and restricts archive and purge operations", async () => {
+    const errorLog = vi.spyOn(console, "error").mockImplementation(() => {});
     const { database, request } = fixture();
     const invalid = await request("POST", "/v1/collections/jobs", {
       subject: ROOT,
@@ -356,28 +359,97 @@ describe("entity collections", () => {
       },
     });
     expect(invalid.status).toBe(422);
+    await expect(invalid.json()).resolves.toEqual({ error: "invalid_record" });
 
-    // A `$schema` declaration in the collection configuration must not make
-    // Ajv validate the schema against the JSON-Schema meta-schema, which
-    // breaks the whole collection route in the Workers runtime.
+    // A `$schema` declaration is ignored by the no-eval interpreter.
     const original = collectionConfig.jobs.schema;
     collectionConfig.jobs.schema = {
       ...original,
       $schema: "http://json-schema.org/draft-07/schema#",
+      properties: {
+        ...(original.properties as Record<string, unknown>),
+        kind: { const: "job" },
+        tags: {
+          type: "array",
+          minItems: 1,
+          items: {
+            type: "object",
+            required: ["label"],
+            properties: {
+              label: { type: "string", minLength: 1 },
+              note: { type: ["string", "null"] },
+            },
+            additionalProperties: false,
+          },
+        },
+        owner: {
+          type: ["object", "null"],
+          properties: {
+            name: { type: "string", minLength: 1 },
+          },
+        },
+      },
     };
     try {
       const created = await request("POST", "/v1/collections/jobs", {
         subject: ROOT,
         body: {
-          data: { title: "Ref", workMode: "remote", closes: "2026-12-31" },
+          data: {
+            title: "Ref",
+            workMode: "remote",
+            closes: "2026-12-31",
+            kind: "job",
+            tags: [{ label: "Featured", note: null }],
+            owner: null,
+          },
         },
       });
       expect(created.status).toBe(201);
+      const emptyItems = await request("POST", "/v1/collections/jobs", {
+        subject: ROOT,
+        body: {
+          data: {
+            title: "Ref",
+            workMode: "remote",
+            closes: "2026-12-31",
+            kind: "job",
+            tags: [],
+            owner: null,
+          },
+        },
+      });
+      expect(emptyItems.status).toBe(422);
+      await expect(emptyItems.json()).resolves.toEqual({
+        error: "invalid_record",
+      });
+      const invalidNestedData = await request("POST", "/v1/collections/jobs", {
+        subject: ROOT,
+        body: {
+          data: {
+            title: "Ref",
+            workMode: "remote",
+            closes: "2026-12-31",
+            kind: "event",
+            tags: [{ label: "Featured", note: 42, unexpected: true }],
+            owner: null,
+          },
+        },
+      });
+      expect(invalidNestedData.status).toBe(422);
+      await expect(invalidNestedData.json()).resolves.toEqual({
+        error: "invalid_record",
+      });
     } finally {
       collectionConfig.jobs.schema = original;
     }
 
-    collectionConfig.jobs.schema = { $ref: "#/definitions/missing" };
+    collectionConfig.jobs.schema = {
+      ...original,
+      properties: {
+        ...(original.properties as Record<string, unknown>),
+        optional: { $ref: "#/definitions/missing" },
+      },
+    };
     try {
       const invalidCompile = await request("POST", "/v1/collections/jobs", {
         subject: ROOT,
@@ -386,6 +458,9 @@ describe("entity collections", () => {
         },
       });
       expect(invalidCompile.status).toBe(503);
+      await expect(invalidCompile.json()).resolves.toEqual({
+        error: "service_unavailable",
+      });
     } finally {
       collectionConfig.jobs.schema = original;
     }
@@ -481,5 +556,21 @@ describe("entity collections", () => {
       "entity_archived",
       "entity_purged",
     ]);
+    expect(errorLog).toHaveBeenCalledWith(
+      "entity_schema_validation_failed",
+      expect.objectContaining({
+        outcome: "failure",
+        route: "/v1/collections/jobs",
+        violations: expect.any(Array),
+      }),
+    );
+    expect(errorLog).toHaveBeenCalledWith(
+      "entity_schema_configuration_invalid",
+      {
+        outcome: "failure",
+        route: "/v1/collections/jobs",
+        reason: "SchemaConfigurationError",
+      },
+    );
   });
 });
