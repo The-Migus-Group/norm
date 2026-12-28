@@ -208,9 +208,6 @@ importers:
 
   packages/member-api:
     dependencies:
-      ajv:
-        specifier: 'catalog:'
-        version: 8.20.0
       better-auth:
         specifier: 'catalog:'
         version: 1.7.31(vitest@5.1.2)

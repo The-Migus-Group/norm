@@ -292,7 +292,9 @@ export class MembershipClient {
   apply(
     application: MembershipApplication,
   ): Promise<{ id: string; status: "pending" }> {
-    return this.api.post("/v1/membership/applications", application);
+    return this.api.post("/v1/membership/applications", application, {
+      auth: "required",
+    });
   }
 
   account(): Promise<AccountState> {

@@ -11,7 +11,7 @@ export interface ApiRequestOptions extends Omit<
   "body" | "method"
 > {
   body?: unknown;
-  auth?: "auto" | "none";
+  auth?: "auto" | "none" | "required";
 }
 
 export interface ApiProblem {
@@ -48,6 +48,18 @@ export class ApiClient {
   private readonly getAccessToken?: AccessTokenProvider;
   private readonly fetchImpl: typeof fetch;
   private readonly getDpopProof?: ApiClientOptions["getDpopProof"];
+
+  hasDpopProof(): boolean {
+    return this.getDpopProof !== undefined;
+  }
+
+  buildDpopProof(
+    method: string,
+    url: string,
+    accessToken: string,
+  ): Promise<string> {
+    return this.getDpopProof!(method, url, accessToken);
+  }
 
   constructor(options: ApiClientOptions) {
     const url = new URL(options.baseUrl);
@@ -113,19 +125,14 @@ export class ApiClient {
     const accessToken = auth === "none"
       ? null
       : await this.getAccessToken?.();
+    assertAuthorizationAvailable(accessToken, auth);
     const headers = new Headers(options.headers);
     headers.set("Accept", "application/json");
     const requestUrl = `${this.baseUrl}${path}`;
     if (accessToken) {
-      if (this.getDpopProof) {
-        headers.set("Authorization", `DPoP ${accessToken}`);
-        headers.set(
-          "DPoP",
-          await this.getDpopProof(method, requestUrl, accessToken),
-        );
-      } else {
-        headers.set("Authorization", `Bearer ${accessToken}`);
-      }
+      await setAuthorizationHeaders(
+        this, method, requestUrl, accessToken, headers,
+      );
     }
     if (body !== undefined) headers.set("Content-Type", "application/json");
 
@@ -136,39 +143,90 @@ export class ApiClient {
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     });
 
-    const staleMembership = response.status === 401 &&
-      await responseHasError(response, "stale_membership_version");
-    if (
-      response.status === 401 &&
-      accessToken &&
-      this.getAccessToken &&
-      (method === "GET" || staleMembership)
-    ) {
-      const refreshedToken = await this.getAccessToken({ forceRefresh: true });
-      if (refreshedToken) {
-        if (this.getDpopProof) {
-          headers.set("Authorization", `DPoP ${refreshedToken}`);
-          headers.set(
-            "DPoP",
-            await this.getDpopProof(method, requestUrl, refreshedToken),
-          );
-        } else {
-          headers.set("Authorization", `Bearer ${refreshedToken}`);
-        }
-        response = await this.fetchImpl(requestUrl, {
-          ...requestOptions,
-          method,
-          headers,
-          ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-        });
-      }
-    }
+    response = await this.retryWithFreshToken(
+      {
+        method,
+        requestUrl,
+        headers,
+        options,
+        requestOptions,
+      },
+      accessToken,
+      response,
+    );
 
     if (!response.ok) {
       await throwApiProblem(response);
     }
     if (response.status === 204) return undefined as T;
     return response.json() as Promise<T>;
+  }
+
+  private async retryWithFreshToken<T extends Response>(
+    request: ApiRetryContext,
+    accessToken: string | null | undefined,
+    response: T,
+  ): Promise<Response> {
+    const { method, requestUrl, headers } = request;
+    const staleMembership = response.status === 401 &&
+      await responseHasError(response, "stale_membership_version");
+    if (
+      !(
+        response.status === 401 &&
+        accessToken &&
+        this.getAccessToken &&
+        (method === "GET" || staleMembership)
+      )
+    ) {
+      return response;
+    }
+    const refreshedToken = await this.getAccessToken!({ forceRefresh: true });
+    if (!refreshedToken) return response;
+    await setAuthorizationHeaders(
+      this, method, requestUrl, refreshedToken, headers,
+    );
+    const { body } = request.options;
+    return await this.fetchImpl(requestUrl, {
+      ...request.requestOptions,
+      method,
+      headers,
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    });
+  }
+}
+
+interface ApiRetryContext {
+  method: string;
+  requestUrl: string;
+  headers: Headers;
+  options: ApiRequestOptions;
+  requestOptions: Omit<ApiRequestOptions, "body" | "auth">;
+}
+
+function assertAuthorizationAvailable(
+  accessToken: string | null | undefined,
+  auth: ApiRequestOptions["auth"],
+): void {
+  if (accessToken || auth !== "required") return;
+  throw new ApiClientError({
+    error: "unauthorized",
+    message: "Sign-in required",
+    status: 401,
+  });
+}
+
+async function setAuthorizationHeaders(
+  client: ApiClient,
+  method: string,
+  requestUrl: string,
+  token: string,
+  headers: Headers,
+): Promise<void> {
+  if (client.hasDpopProof()) {
+    headers.set("Authorization", `DPoP ${token}`);
+    headers.set("DPoP", await client.buildDpopProof(method, requestUrl, token));
+  } else {
+    headers.set("Authorization", `Bearer ${token}`);
   }
 }
 

@@ -1,4 +1,3 @@
-import Ajv, { type ValidateFunction } from "ajv";
 import { type Context } from "hono";
 import { z } from "zod";
 import type { VerifiedIdentity } from "./auth.js";
@@ -807,37 +806,404 @@ function parseStoredData(row: EntityRow): Record<string, unknown> {
   return parsed as Record<string, unknown>;
 }
 
+const schemaTypeNames = [
+  "array",
+  "boolean",
+  "integer",
+  "null",
+  "number",
+  "object",
+  "string",
+] as const;
+type SchemaTypeName = (typeof schemaTypeNames)[number];
+
+const supportedSchemaKeywords = new Set([
+  "type",
+  "required",
+  "properties",
+  "const",
+  "enum",
+  "minLength",
+  "minItems",
+  "additionalProperties",
+  "items",
+]);
+
+type SchemaDefinition = Record<string, unknown>;
+
+class SchemaConfigurationError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "SchemaConfigurationError";
+  }
+}
+
+function validateSchemaSubset(
+  schema: SchemaDefinition,
+  value: unknown,
+  path: string,
+  violations: string[],
+): boolean {
+  if (!scalarChecks(schema, value, path, violations)) return false;
+  let valid = validateItems(schema, value, path, violations);
+  if (!validateProperties(schema, value, path, violations)) valid = false;
+  return valid;
+}
+
+function assertSupportedKeywords(
+  schema: unknown,
+  path = "schema",
+): asserts schema is SchemaDefinition {
+  if (!isSchemaDefinition(schema)) {
+    throw new SchemaConfigurationError(
+      `${path} must be an object`,
+    );
+  }
+  for (const keyword of Object.keys(schema)) {
+    if (!supportedSchemaKeywords.has(keyword)) {
+      throw new SchemaConfigurationError(
+        `${path}: unsupported keyword "${keyword}"`,
+      );
+    }
+  }
+  assertScalarKeywordValues(schema, path);
+  assertPropertyKeywordValues(schema, path);
+  if (schema.items !== undefined) {
+    assertSupportedKeywords(schema.items, `${path}/items`);
+  }
+  if (isSchemaDefinition(schema.additionalProperties)) {
+    assertSupportedKeywords(
+      schema.additionalProperties,
+      `${path}/additionalProperties`,
+    );
+  }
+}
+
+function assertScalarKeywordValues(
+  schema: SchemaDefinition,
+  path: string,
+): void {
+  assertTypeKeyword(schema.type, path);
+  assertRequiredKeyword(schema.required, path);
+  assertEnumKeyword(schema.enum, path);
+  assertNonNegativeIntegerKeyword(schema.minLength, "minLength", path);
+  assertNonNegativeIntegerKeyword(schema.minItems, "minItems", path);
+}
+
+function assertPropertyKeywordValues(
+  schema: SchemaDefinition,
+  path: string,
+): void {
+  if (
+    schema.properties !== undefined &&
+    !isSchemaDefinition(schema.properties)
+  ) {
+    throw new SchemaConfigurationError(`${path}/properties must be an object`);
+  }
+  if (
+    schema.additionalProperties !== undefined &&
+    typeof schema.additionalProperties !== "boolean" &&
+    !isSchemaDefinition(schema.additionalProperties)
+  ) {
+    throw new SchemaConfigurationError(
+      `${path}/additionalProperties must be a boolean or object`,
+    );
+  }
+  for (const [name, child] of Object.entries(schema.properties ?? {})) {
+    assertSupportedKeywords(child, `${path}/properties/${name}`);
+  }
+}
+
+function assertTypeKeyword(value: unknown, path: string): void {
+  if (value === undefined) return;
+  const types = Array.isArray(value) ? value : [value];
+  if (
+    types.length === 0 ||
+    !types.every((type) =>
+      typeof type === "string" &&
+      schemaTypeNames.includes(type as SchemaTypeName)
+    )
+  ) {
+    throw new SchemaConfigurationError(`${path}/type is invalid`);
+  }
+}
+
+function assertRequiredKeyword(value: unknown, path: string): void {
+  if (
+    value !== undefined &&
+    (!Array.isArray(value) ||
+      !value.every((property) => typeof property === "string"))
+  ) {
+    throw new SchemaConfigurationError(`${path}/required is invalid`);
+  }
+}
+
+function assertEnumKeyword(value: unknown, path: string): void {
+  if (value !== undefined && (!Array.isArray(value) || value.length === 0)) {
+    throw new SchemaConfigurationError(`${path}/enum is invalid`);
+  }
+}
+
+function assertNonNegativeIntegerKeyword(
+  value: unknown,
+  keyword: "minItems" | "minLength",
+  path: string,
+): void {
+  if (
+    value !== undefined &&
+    (typeof value !== "number" ||
+      !Number.isInteger(value) ||
+      value < 0)
+  ) {
+    throw new SchemaConfigurationError(`${path}/${keyword} is invalid`);
+  }
+}
+
+function scalarChecks(
+  schema: SchemaDefinition,
+  value: unknown,
+  path: string,
+  violations: string[],
+): boolean {
+  if (declaredTypeInvalid(schema, value)) {
+    violations.push(
+      `${path || "value"} must be ${
+        Array.isArray(schema.type) ? schema.type.join(" or ") : schema.type
+      }`,
+    );
+    return false;
+  }
+  if (
+    Object.hasOwn(schema, "const") &&
+    !jsonValuesEqual(value, schema.const)
+  ) {
+    violations.push(`${path || "value"} must equal the configured constant`);
+    return false;
+  }
+  if (enumMismatch(schema, value)) {
+    violations.push(
+      `${path || "value"} must be one of the configured values`,
+    );
+    return false;
+  }
+  return !lengthViolation(schema, value, path, violations);
+}
+
+function declaredTypeInvalid(
+  schema: SchemaDefinition,
+  value: unknown,
+): boolean {
+  return schema.type !== undefined && !matchesSchemaType(schema.type, value);
+}
+
+function enumMismatch(
+  schema: SchemaDefinition,
+  value: unknown,
+): boolean {
+  return Array.isArray(schema.enum) &&
+    !schema.enum.some((allowed) => jsonValuesEqual(allowed, value));
+}
+
+function lengthViolation(
+  schema: SchemaDefinition,
+  value: unknown,
+  path: string,
+  violations: string[],
+): boolean {
+  if (typeof value === "string" && typeof schema.minLength === "number" &&
+    Array.from(value).length < schema.minLength
+  ) {
+    violations.push(
+      `${path || "value"} must have at least ${
+        schema.minLength
+      } characters`,
+    );
+    return true;
+  }
+  if (Array.isArray(value) && typeof schema.minItems === "number" &&
+    value.length < schema.minItems
+  ) {
+    violations.push(
+      `${path || "value"} must have at least ${schema.minItems} items`,
+    );
+    return true;
+  }
+  return false;
+}
+
+function validateItems(
+  schema: SchemaDefinition,
+  value: unknown,
+  path: string,
+  violations: string[],
+): boolean {
+  if (!Array.isArray(value) || schema.items === undefined) return true;
+  let valid = true;
+  value.forEach((item, index) => {
+    if (!validateSchemaSubset(
+      schema.items as SchemaDefinition,
+      item,
+      `${path}/items/${index}`,
+      violations,
+    )) {
+      valid = false;
+    }
+  });
+  return valid;
+}
+
+function validateProperties(
+  schema: SchemaDefinition,
+  value: unknown,
+  path: string,
+  violations: string[],
+): boolean {
+  if (!isSchemaDefinition(value)) return true;
+  let valid = checkRequiredProperties(schema, value, path, violations);
+  if (!checkDeclaredProperties(schema, value, path, violations)) valid = false;
+  return valid;
+}
+
+function checkRequiredProperties(
+  schema: SchemaDefinition,
+  record: SchemaDefinition,
+  path: string,
+  violations: string[],
+): boolean {
+  let valid = true;
+  for (const key of schema.required as string[] ?? []) {
+    if (!Object.hasOwn(record, key)) {
+      violations.push(
+        `${path || "value"} must have required property "${key}"`,
+      );
+      valid = false;
+    }
+  }
+  return valid;
+}
+
+function checkDeclaredProperties(
+  schema: SchemaDefinition,
+  record: SchemaDefinition,
+  path: string,
+  violations: string[],
+): boolean {
+  let valid = true;
+  const properties = schema.properties as SchemaDefinition | undefined ?? {};
+  const additional = schema.additionalProperties;
+  for (const key of Object.keys(record)) {
+    if (Object.hasOwn(properties, key)) {
+      const validProperty = validateSchemaSubset(
+        properties[key] as SchemaDefinition,
+        record[key],
+        path ? `${path}/${key}` : key,
+        violations,
+      );
+      if (!validProperty) valid = false;
+    } else if (additional === false) {
+      violations.push(
+        `${path || "value"} must not have additional property "${key}"`,
+      );
+      valid = false;
+    } else if (isSchemaDefinition(additional)) {
+      if (!validateSchemaSubset(
+        additional,
+        record[key],
+        path ? `${path}/${key}` : key,
+        violations,
+      )) {
+        valid = false;
+      }
+    }
+  }
+  return valid;
+}
+
+function matchesSchemaType(
+  declared: unknown,
+  value: unknown,
+): boolean {
+  const expected = Array.isArray(declared) ? declared : [declared];
+  return expected.some((candidate) =>
+    schemaTypeMatches(candidate as SchemaTypeName, value)
+  );
+}
+
+function schemaTypeMatches(
+  name: SchemaTypeName,
+  value: unknown,
+): boolean {
+  switch (name) {
+    case "array":
+      return Array.isArray(value);
+    case "string":
+      return typeof value === "string";
+    case "null":
+      return value === null;
+    case "boolean":
+      return typeof value === "boolean";
+    case "number":
+      return typeof value === "number" && Number.isFinite(value);
+    case "integer":
+      return typeof value === "number" &&
+        Number.isFinite(value) && Number.isInteger(value);
+    case "object":
+      return value !== null && typeof value === "object" && !Array.isArray(value);
+    default:
+      return false;
+  }
+}
+
+function jsonValuesEqual(left: unknown, right: unknown): boolean {
+  if (left === right) return true;
+  if (Array.isArray(left) || Array.isArray(right)) {
+    return Array.isArray(left) &&
+      Array.isArray(right) &&
+      left.length === right.length &&
+      left.every((value, index) => jsonValuesEqual(value, right[index]));
+  }
+  if (!isSchemaDefinition(left) || !isSchemaDefinition(right)) return false;
+  const leftKeys = Object.keys(left);
+  const rightKeys = Object.keys(right);
+  return leftKeys.length === rightKeys.length &&
+    leftKeys.every((key) =>
+      Object.hasOwn(right, key) && jsonValuesEqual(left[key], right[key])
+    );
+}
+
+function isSchemaDefinition(value: unknown): value is SchemaDefinition {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
 function validateEntityData(
   c: CollectionContext,
   definition: CollectionDefinition,
   data: Record<string, unknown>,
 ): boolean {
   if (!definition.schema) return true;
-  let validate: ValidateFunction;
+  const violations: string[] = [];
   try {
-    // Ajv validates every compiled schema against its bundled draft-07
-    // meta-schema by default, and that meta-schema's own compile fails inside
-    // the Workers runtime. Skip meta-validation entirely: collection schemas
-    // are trusted tenant configuration, and stripping `$schema` keeps the
-    // compiled subject deterministic.
-    const schema = JSON.parse(JSON.stringify(definition.schema)) as object;
-    delete (schema as Record<string, unknown>).$schema;
-    const ajv = new Ajv({
-      allErrors: false,
-      strict: false,
-      validateFormats: false,
-      meta: false,
-    });
-    validate = ajv.compile(schema);
+    const schema = { ...definition.schema };
+    delete schema.$schema;
+    assertSupportedKeywords(schema);
+    if (validateSchemaSubset(schema, data, "", violations)) return true;
   } catch (error) {
-    console.error("entity_schema_configuration_invalid", {
-      outcome: "failure",
-      route: c.req.path,
-      reason: error instanceof Error ? error.name : "unknown",
-    });
-    throw new Error("Collection schema is invalid");
+    if (error instanceof SchemaConfigurationError) {
+      console.error("entity_schema_configuration_invalid", {
+        outcome: "failure",
+        route: c.req.path,
+        reason: error.name,
+      });
+      throw new Error("Collection schema is invalid");
+    }
+    throw error;
   }
-  return validate(data);
+  console.error("entity_schema_validation_failed", {
+    outcome: "failure",
+    route: c.req.path,
+    violations: violations.slice(0, 5).map((message) => message.slice(0, 120)),
+  });
+  return false;
 }
 
 async function findEntity(

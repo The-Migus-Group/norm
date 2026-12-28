@@ -52,6 +52,7 @@ describe("MembershipClient", () => {
     expect(api.post).toHaveBeenCalledWith(
       "/v1/membership/applications",
       expect.objectContaining({ firstName: "A" }),
+      { auth: "required" },
     );
 
     await client.account();
@@ -117,6 +118,7 @@ describe("MembershipClient", () => {
         newsletterRequested: true,
         newsletterListId: "weekly",
       }),
+      { auth: "required" },
     );
   });
 
