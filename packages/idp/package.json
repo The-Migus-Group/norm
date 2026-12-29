@@ -25,11 +25,11 @@
     "deprovision:user": "tsx scripts/deprovision-user.ts"
   },
   "dependencies": {
-    "@better-auth/oauth-provider": "1.7.31",
-    "@better-auth/passkey": "1.7.31",
+    "@better-auth/oauth-provider": "1.7.32",
+    "@better-auth/passkey": "1.7.32",
     "@cloudflare/workers-types": "catalog:",
     "@sendgrid/eventwebhook": "catalog:",
-    "better-auth": "1.7.31",
+    "better-auth": "1.7.32",
     "hono": "catalog:",
     "kysely": "^0.29.10",
     "kysely-d1": "0.4.0",
