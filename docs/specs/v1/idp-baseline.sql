@@ -1,6 +1,6 @@
 -- Norm IdP v1 baseline (proposed packages/idp/migrations/0001_v1_baseline.sql).
 --
--- Better Auth 1.7.30 core, JWT, OAuth provider, magic-link, SCIM externalId,
+-- Better Auth 1.7.x core, JWT, OAuth provider, magic-link, SCIM externalId,
 -- and passkey schema, followed by the Norm-owned IdP tables. Better Auth tables
 -- stay canonical: column names and types follow getAuthTables(options) so the
 -- adapter needs no field mapping. Norm additions to Better Auth tables are

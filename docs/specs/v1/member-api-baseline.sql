@@ -7,13 +7,13 @@
 --   person        a human the tenant knows about
 --   identifier    how we reach or recognize a person (email, provider IDs,
 --                 and the IDs of people merged into them)
---   account       an IdP subject that signs in as a person
---   entity        anything a person can relate to (the tenant itself, lists,
---                 purposes, contact topics, events, campaigns, ...)
---   relationship  person --relationType--> entity, with a status
+--   account       an IdP subject for a human or operator identity
+--   entity        anything a person or entity can relate to
+--   relationship  person-or-entity --relationType--> entity, with a status
 --
--- Membership is the governed `member` relationship to the `tenant` entity;
--- an application is the governed `applicant` relationship to it.
+-- Membership is a governed `member` relationship to a benefit-bearing entity
+-- that grants entitlement:member. An application is the governed `applicant`
+-- relationship to the tenant entity.
 --
 -- SQL holds invariants only: referential integrity, authorization safety
 -- (governed relationship vocabulary, last tenant administrator and contact),
@@ -110,20 +110,26 @@ CREATE UNIQUE INDEX identifier_owner_idx
   WHERE namespace <> 'email' OR status IN ('verified', 'suppressed');
 CREATE INDEX identifier_person_idx ON identifier(personId, namespace);
 
--- An IdP subject that signs in as a person. email and displayName mirror the
--- IdP. version is the entitlement freshness counter: rules bump it on every
--- change to the entitlement snapshot. Services never write it; the ETL sets it
--- once, last, to carry each legacy counter forward.
+-- An IdP subject that signs in as a person or is an explicitly managed
+-- operator identity. Human accounts require a person; operator accounts do
+-- not. email and displayName mirror the IdP. version is a conservative
+-- entitlement freshness counter.
 CREATE TABLE account (
   subject TEXT NOT NULL PRIMARY KEY CHECK (subject <> ''),
-  personId TEXT NOT NULL REFERENCES person(id),
+  personId TEXT REFERENCES person(id),
+  kind TEXT NOT NULL DEFAULT 'human'
+    CHECK (kind IN ('human', 'operator')),
   email TEXT CHECK (email IS NULL OR email = lower(trim(email))),
   displayName TEXT,
   version INTEGER NOT NULL DEFAULT 1 CHECK (version > 0),
   externalId TEXT,
   scimManaged INTEGER NOT NULL DEFAULT 0 CHECK (scimManaged IN (0, 1)),
   createdAt TEXT NOT NULL,
-  updatedAt TEXT NOT NULL
+  updatedAt TEXT NOT NULL,
+  CHECK (
+    (kind = 'human' AND personId IS NOT NULL)
+    OR (kind = 'operator' AND personId IS NULL)
+  )
 );
 
 CREATE INDEX account_person_idx ON account(personId);
@@ -132,10 +138,9 @@ CREATE UNIQUE INDEX account_external_id_idx
   ON account(externalId)
   WHERE externalId IS NOT NULL;
 
--- Administrative roles. `member` is not a role: it is the member relationship.
--- A role lives and dies with its person's membership: it needs one to be
--- granted, is suspended while the membership is not active, and is released
--- when the membership is deleted. Rows are inserted and deleted, never
+-- Administrative roles. `member` is derived, never stored. Human roles live
+-- and die with an effective membership. Operator accounts may hold only
+-- tenant_admin or tenant_contact. Rows are inserted and deleted, never
 -- updated, so every removal passes the last-holder rule.
 CREATE TABLE account_role (
   subject TEXT NOT NULL REFERENCES account(subject),
@@ -158,6 +163,7 @@ CREATE INDEX account_role_role_idx ON account_role(role, subject);
 --   _tenant          `tenant`, the singleton that anchors membership
 --   _purposes        `purpose:<slug>`; dataJson.default is a person's status
 --                    when they have no consent relationship to the purpose
+--   _entitlements    `entitlement:<slug>`; grants used by authorization
 --   _contact_topics  `contact:<slug>`; public contact-form topics, with
 --                    `handles` relationships naming custom recipients
 -- An entity never changes its ID or collection.
@@ -176,6 +182,7 @@ CREATE TABLE entity (
     CASE collection
       WHEN '_tenant' THEN id = 'tenant'
       WHEN '_purposes' THEN id GLOB 'purpose:?*'
+      WHEN '_entitlements' THEN id GLOB 'entitlement:?*'
       WHEN '_contact_topics' THEN id GLOB 'contact:?*'
       ELSE substr(collection, 1, 1) <> '_' AND instr(id, ':') = 0 AND id <> 'tenant'
     END
@@ -187,16 +194,37 @@ CREATE INDEX entity_collection_idx
 CREATE INDEX entity_collection_created_idx
   ON entity(collection, createdAt, id);
 
--- relationType names the role; the entity names the thing. Most types are an
--- open vocabulary governed by collection configuration. `member`, `applicant`,
--- and `consent` are governed here because authorization and compliance read
--- them directly. Member and applicant relationships can only be created by the
--- application, admin, and SCIM paths, so imported or corpus data can never
--- grant access.
+-- Relationship names and state vocabularies are configured data, not
+-- application guesses. The trusted ETL inserts tenant-specific open types
+-- before it loads relationships.
+CREATE TABLE relationship_type (
+  name TEXT NOT NULL PRIMARY KEY
+    CHECK (
+      name <> '' AND name = lower(name)
+      AND name NOT GLOB '*[^a-z0-9_]*'
+    ),
+  subjectKind TEXT NOT NULL
+    CHECK (subjectKind IN ('person', 'entity', 'either')),
+  targetCollection TEXT,
+  statusesJson TEXT NOT NULL
+    CHECK (
+      json_valid(statusesJson)
+      AND json_type(statusesJson) = 'array'
+      AND json_array_length(statusesJson) > 0
+    ),
+  createdAt TEXT NOT NULL
+);
+
+-- relationType names the role; entityId names the target. Exactly one of
+-- subjectPersonId and subjectEntityId is present, so one table supports both
+-- person-to-entity and entity-to-entity relationships. Current state is a
+-- mutable projection; subject, type, target, source, and creation time are
+-- immutable. State transitions are committed with an append-only event.
 CREATE TABLE relationship (
   id TEXT NOT NULL PRIMARY KEY,
-  personId TEXT NOT NULL REFERENCES person(id),
-  relationType TEXT NOT NULL CHECK (relationType <> ''),
+  subjectPersonId TEXT REFERENCES person(id),
+  subjectEntityId TEXT REFERENCES entity(id),
+  relationType TEXT NOT NULL REFERENCES relationship_type(name),
   entityId TEXT NOT NULL REFERENCES entity(id),
   status TEXT NOT NULL CHECK (status <> ''),
   attributesJson TEXT NOT NULL DEFAULT '{}'
@@ -208,24 +236,76 @@ CREATE TABLE relationship (
   version INTEGER NOT NULL DEFAULT 1 CHECK (version > 0),
   createdAt TEXT NOT NULL,
   updatedAt TEXT NOT NULL,
-  UNIQUE (personId, relationType, entityId),
+  UNIQUE (subjectPersonId, relationType, entityId),
+  UNIQUE (subjectEntityId, relationType, entityId),
   CHECK (
-    relationType NOT IN ('member', 'applicant')
-    OR (entityId = 'tenant' AND source IN ('application', 'admin', 'scim'))
+    (subjectPersonId IS NULL) <> (subjectEntityId IS NULL)
+  ),
+  CHECK (
+    relationType <> 'applicant'
+    OR (
+      subjectPersonId IS NOT NULL
+      AND entityId = 'tenant'
+      AND source IN ('application', 'admin', 'scim', 'legacy_migration')
+    )
   ),
   CHECK (
     relationType <> 'member'
-    OR status IN ('pending', 'active', 'expired', 'disabled')
+    OR (
+      subjectPersonId IS NOT NULL
+      AND status IN ('pending', 'active', 'expired', 'disabled')
+      AND source IN (
+        'application', 'admin', 'scim', 'legacy_migration'
+      )
+    )
   ),
   CHECK (
     relationType <> 'applicant'
     OR status IN ('pending', 'approved', 'rejected')
   ),
-  CHECK (relationType <> 'consent' OR status IN ('granted', 'withdrawn'))
+  CHECK (
+    relationType <> 'consent'
+    OR (
+      subjectPersonId IS NOT NULL
+      AND status IN ('granted', 'withdrawn')
+    )
+  ),
+  CHECK (
+    relationType <> 'grants'
+    OR (
+      subjectEntityId IS NOT NULL
+      AND status IN ('active', 'revoked')
+      AND source IN ('security_config', 'legacy_migration')
+    )
+  ),
+  CHECK (
+    relationType <> 'subscribed'
+    OR (
+      subjectPersonId IS NOT NULL
+      AND status IN ('pending', 'active', 'unsubscribed', 'suppressed')
+    )
+  ),
+  CHECK (
+    relationType <> 'employed_by'
+    OR (
+      subjectPersonId IS NOT NULL
+      AND status IN ('active', 'leave', 'former', 'ended')
+    )
+  ),
+  CHECK (
+    relationType <> 'sponsor'
+    OR status IN (
+      'pending_payment', 'paid_in_full', 'active', 'expired', 'cancelled'
+    )
+  )
 );
 
 CREATE INDEX relationship_person_idx
-  ON relationship(personId, updatedAt, id);
+  ON relationship(subjectPersonId, updatedAt, id)
+  WHERE subjectPersonId IS NOT NULL;
+CREATE INDEX relationship_subject_entity_idx
+  ON relationship(subjectEntityId, updatedAt, id)
+  WHERE subjectEntityId IS NOT NULL;
 CREATE INDEX relationship_entity_idx
   ON relationship(entityId, relationType, status, updatedAt);
 CREATE INDEX relationship_type_idx
@@ -233,6 +313,9 @@ CREATE INDEX relationship_type_idx
 CREATE UNIQUE INDEX relationship_external_idx
   ON relationship(relationType, externalId)
   WHERE externalId IS NOT NULL;
+CREATE UNIQUE INDEX relationship_active_member_idx
+  ON relationship(subjectPersonId)
+  WHERE relationType = 'member' AND status = 'active';
 
 CREATE TABLE job (
   id TEXT NOT NULL PRIMARY KEY,
@@ -278,11 +361,10 @@ CREATE INDEX evidence_job_idx ON evidence(jobId, id);
 CREATE INDEX evidence_relationship_idx ON evidence(relationshipId, id);
 
 -- One append-only history for administrative actions, relationship
--- transitions, merges, and provider events. Identifiers and coded values only:
+-- transitions, and merges. Identifiers and coded values only:
 -- detailsJson must not contain emails, tokens, message bodies, free text, or
 -- other personal data. References are deliberately not foreign keys: history
--- outlives the rows it describes. Provider webhooks dedupe through
--- idempotencyKey (`payment:<provider>:<providerEventId>`).
+-- outlives the rows it describes.
 CREATE TABLE event (
   id TEXT NOT NULL PRIMARY KEY,
   createdAt TEXT NOT NULL,
@@ -291,6 +373,7 @@ CREATE TABLE event (
   personId TEXT,
   relationshipId TEXT,
   entityId TEXT,
+  paymentId TEXT,
   subject TEXT,
   fromStatus TEXT,
   toStatus TEXT,
@@ -309,6 +392,9 @@ CREATE INDEX event_relationship_idx
 CREATE INDEX event_entity_idx
   ON event(entityId, createdAt, id)
   WHERE entityId IS NOT NULL;
+CREATE INDEX event_payment_idx
+  ON event(paymentId, createdAt, id)
+  WHERE paymentId IS NOT NULL;
 CREATE INDEX event_subject_idx
   ON event(subject, createdAt, id)
   WHERE subject IS NOT NULL;
@@ -316,8 +402,8 @@ CREATE UNIQUE INDEX event_idempotency_idx
   ON event(idempotencyKey)
   WHERE idempotencyKey IS NOT NULL;
 
--- Reconciled state of each provider payment. Every provider event that
--- changes it is recorded in `event`.
+-- Stable identity and reconciliation mapping for a provider payment. Monetary
+-- state is never edited here; it is derived from the payment_event ledger.
 CREATE TABLE payment (
   id TEXT NOT NULL PRIMARY KEY,
   personId TEXT REFERENCES person(id),
@@ -326,26 +412,63 @@ CREATE TABLE payment (
   providerPaymentId TEXT NOT NULL,
   providerCustomerId TEXT,
   paymentType TEXT NOT NULL,
-  status TEXT NOT NULL,
-  amountMinor INTEGER NOT NULL CHECK (amountMinor >= 0),
-  currency TEXT NOT NULL,
-  occurredAt TEXT,
   reconciliationStatus TEXT NOT NULL DEFAULT 'unmatched'
     CHECK (reconciliationStatus IN ('matched', 'unmatched', 'ignored')),
   matchMethod TEXT,
   referenceJson TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(referenceJson)),
   createdAt TEXT NOT NULL,
   updatedAt TEXT NOT NULL,
-  UNIQUE (provider, providerPaymentId)
+  UNIQUE (provider, providerPaymentId),
+  UNIQUE (id, provider)
 );
 
-CREATE INDEX payment_person_idx ON payment(personId, occurredAt, id);
-CREATE INDEX payment_relationship_idx ON payment(relationshipId, occurredAt, id);
+CREATE INDEX payment_person_idx ON payment(personId, createdAt, id);
+CREATE INDEX payment_relationship_idx ON payment(relationshipId, createdAt, id);
 CREATE INDEX payment_reconciliation_idx
   ON payment(reconciliationStatus, updatedAt);
 CREATE INDEX payment_customer_idx
   ON payment(provider, providerCustomerId)
   WHERE providerCustomerId IS NOT NULL;
+
+-- Immutable provider monetary events. amountMinor is signed: charges are
+-- positive, refunds/credits are negative, and an adjustment is either. A
+-- provider event is accepted once and never changed or deleted.
+CREATE TABLE payment_event (
+  id TEXT NOT NULL PRIMARY KEY,
+  paymentId TEXT NOT NULL,
+  provider TEXT NOT NULL,
+  providerEventId TEXT NOT NULL,
+  providerObjectId TEXT,
+  eventType TEXT NOT NULL,
+  amountMinor INTEGER NOT NULL,
+  currency TEXT NOT NULL
+    CHECK (currency = lower(currency) AND currency GLOB '???'),
+  providerStatus TEXT NOT NULL CHECK (providerStatus <> ''),
+  occurredAt TEXT NOT NULL,
+  receivedAt TEXT NOT NULL,
+  sourceHash TEXT NOT NULL CHECK (sourceHash <> ''),
+  referenceJson TEXT NOT NULL DEFAULT '{}'
+    CHECK (json_valid(referenceJson) AND json_type(referenceJson) = 'object'),
+  createdAt TEXT NOT NULL,
+  UNIQUE (provider, providerEventId),
+  FOREIGN KEY (paymentId, provider) REFERENCES payment(id, provider),
+  CHECK (
+    CASE eventType
+      WHEN 'charge' THEN amountMinor > 0
+      WHEN 'refund' THEN amountMinor < 0
+      WHEN 'dispute' THEN amountMinor < 0
+      WHEN 'credit' THEN amountMinor < 0
+      WHEN 'adjustment' THEN 1
+      WHEN 'legacy_opening_balance' THEN 1
+      ELSE 0
+    END
+  )
+);
+
+CREATE INDEX payment_event_payment_idx
+  ON payment_event(paymentId, occurredAt, id);
+CREATE INDEX payment_event_occurred_idx
+  ON payment_event(occurredAt, provider, id);
 
 -- Signed one-time links. The token is HMAC(secret, issuer, id, purpose,
 -- expiresAt); preserving id keeps outstanding links valid across migrations.
@@ -444,17 +567,129 @@ CREATE VIRTUAL TABLE member_search USING fts5(
 
 -- Views ----------------------------------------------------------------------
 
--- A role is effective only while its account's person is an active member.
--- Token roles come from account_role; this view decides whether they count.
+-- The one definition of an effective authorization grant. Every entitlement
+-- path uses this view, so an expired/revoked grant or archived entity cannot
+-- remain effective in one path but not another.
+CREATE VIEW effective_grant AS
+SELECT grant_relation.id,
+  grant_relation.subjectEntityId AS benefitEntityId,
+  grant_relation.entityId AS entitlementId
+FROM relationship grant_relation
+JOIN entity benefit
+  ON benefit.id = grant_relation.subjectEntityId
+ AND benefit.status = 'published'
+JOIN entity entitlement
+  ON entitlement.id = grant_relation.entityId
+ AND entitlement.collection = '_entitlements'
+ AND entitlement.status = 'published'
+WHERE grant_relation.relationType = 'grants'
+  AND grant_relation.status = 'active'
+  AND (
+    grant_relation.startsAt IS NULL
+    OR grant_relation.startsAt <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+  )
+  AND (
+    grant_relation.endsAt IS NULL
+    OR grant_relation.endsAt > strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+  );
+
+-- A human's effective membership comes from a current member relationship to
+-- an entity that grants entitlement:member. Multiple plan relationships may
+-- remain for history, but the unique partial index permits one active member
+-- relationship per person.
+CREATE VIEW effective_membership AS
+SELECT membership.subjectPersonId AS personId,
+  account.subject,
+  membership.id AS relationshipId,
+  membership.status,
+  membership.startsAt,
+  membership.endsAt
+FROM relationship membership
+JOIN account ON account.personId = membership.subjectPersonId
+JOIN effective_grant grant_relation
+  ON grant_relation.benefitEntityId = membership.entityId
+ AND grant_relation.entitlementId = 'entitlement:member'
+WHERE account.kind = 'human'
+  AND membership.relationType = 'member'
+  AND membership.status = 'active'
+  AND (membership.startsAt IS NULL OR membership.startsAt <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+  AND (membership.endsAt IS NULL OR membership.endsAt > strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
+
+-- Direct benefit and organization-sponsored entitlements. Administrative
+-- roles are not represented in this graph and cannot be granted by a tenant
+-- entity.
+CREATE VIEW effective_entitlement AS
+WITH entitlement_path(subject, entitlementId, relationshipId) AS (
+  SELECT account.subject, grant_relation.entitlementId, direct.id
+  FROM account
+  JOIN relationship direct
+    ON direct.subjectPersonId = account.personId
+   AND direct.relationType IN ('member', 'sponsor')
+   AND (
+     (direct.relationType = 'member' AND direct.status = 'active')
+     OR (
+       direct.relationType = 'sponsor'
+       AND direct.status IN ('active', 'paid_in_full')
+     )
+   )
+  JOIN effective_grant grant_relation
+    ON grant_relation.benefitEntityId = direct.entityId
+  WHERE account.kind = 'human'
+    AND (
+      direct.relationType = 'member'
+      OR (
+        direct.relationType = 'sponsor'
+        AND grant_relation.entitlementId <> 'entitlement:member'
+        AND EXISTS (
+          SELECT 1 FROM effective_membership member
+          WHERE member.subject = account.subject
+        )
+      )
+    )
+    AND (direct.startsAt IS NULL OR direct.startsAt <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+    AND (direct.endsAt IS NULL OR direct.endsAt > strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+  UNION
+  SELECT account.subject, grant_relation.entitlementId, sponsorship.id
+  FROM account
+  JOIN relationship employment
+    ON employment.subjectPersonId = account.personId
+   AND employment.relationType = 'employed_by'
+   AND employment.status = 'active'
+  JOIN entity organization
+    ON organization.id = employment.entityId
+   AND organization.status = 'published'
+  JOIN relationship sponsorship
+    ON sponsorship.subjectEntityId = employment.entityId
+   AND sponsorship.relationType = 'sponsor'
+   AND sponsorship.status IN ('active', 'paid_in_full')
+  JOIN effective_grant grant_relation
+    ON grant_relation.benefitEntityId = sponsorship.entityId
+  WHERE account.kind = 'human'
+    AND grant_relation.entitlementId <> 'entitlement:member'
+    AND EXISTS (
+      SELECT 1 FROM effective_membership member
+      WHERE member.subject = account.subject
+    )
+    AND (employment.startsAt IS NULL OR employment.startsAt <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+    AND (employment.endsAt IS NULL OR employment.endsAt > strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+    AND (sponsorship.startsAt IS NULL OR sponsorship.startsAt <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+    AND (sponsorship.endsAt IS NULL OR sponsorship.endsAt > strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+)
+SELECT subject, entitlementId, MIN(relationshipId) AS sourceRelationshipId
+FROM entitlement_path
+GROUP BY subject, entitlementId;
+
+-- Explicit human roles are effective only while the person has a current
+-- membership. An operator role is explicit and independent of membership.
 CREATE VIEW active_role AS
 SELECT role.subject, role.role
 FROM account_role role
 JOIN account ON account.subject = role.subject
-JOIN relationship member
-  ON member.personId = account.personId
- AND member.relationType = 'member'
- AND member.entityId = 'tenant'
- AND member.status = 'active';
+WHERE account.kind = 'operator'
+   OR EXISTS (
+     SELECT 1 FROM effective_membership member
+     WHERE member.subject = role.subject
+   );
 
 -- The only identifiers mail may be sent to: not suppressed or superseded,
 -- owned by an active person, and not a value with a suppressed owner row.
@@ -480,14 +715,48 @@ SELECT account.subject AS searchId,
   COALESCE(person.displayName, account.displayName, '') || ' ' ||
   COALESCE(account.email, '') || ' ' ||
   account.subject || ' ' ||
-  COALESCE(json_extract(person.attributesJson, '$.employer'), '') || ' ' ||
+  COALESCE((
+    SELECT group_concat(
+      COALESCE(json_extract(organization.dataJson, '$.name'), ''), ' '
+    )
+    FROM relationship affiliation
+    JOIN entity organization ON organization.id = affiliation.entityId
+    WHERE affiliation.subjectPersonId = person.id
+      AND affiliation.relationType IN ('employed_by', 'affiliation')
+      AND affiliation.status = 'active'
+  ), '') || ' ' ||
   COALESCE(json_extract(person.attributesJson, '$.jobTitle'), '') || ' ' ||
   COALESCE(json_extract(person.attributesJson, '$.country'), '') || ' ' ||
-  COALESCE(json_extract(person.attributesJson, '$.state'), '') || ' ' ||
-  COALESCE(json_extract(person.attributesJson, '$.primaryAffiliation'), '')
+  COALESCE(json_extract(person.attributesJson, '$.state'), '')
     AS searchText
 FROM account
-JOIN person ON person.id = account.personId;
+JOIN person ON person.id = account.personId
+WHERE account.kind = 'human';
+
+-- Current payment state is derived only from immutable monetary events.
+CREATE VIEW payment_summary AS
+SELECT payment.id AS paymentId,
+  payment.personId,
+  payment.relationshipId,
+  payment.provider,
+  payment.providerPaymentId,
+  payment.paymentType,
+  payment.reconciliationStatus,
+  MIN(payment_event.currency) AS currency,
+  COALESCE(SUM(payment_event.amountMinor), 0) AS netAmountMinor,
+  (
+    SELECT latest.providerStatus
+    FROM payment_event latest
+    WHERE latest.paymentId = payment.id
+    ORDER BY latest.occurredAt DESC, latest.receivedAt DESC, latest.id DESC
+    LIMIT 1
+  ) AS status,
+  MIN(payment_event.occurredAt) AS firstOccurredAt,
+  MAX(payment_event.occurredAt) AS lastOccurredAt
+FROM payment
+LEFT JOIN payment_event ON payment_event.paymentId = payment.id
+ AND payment_event.provider = payment.provider
+GROUP BY payment.id;
 
 -- Rules ----------------------------------------------------------------------
 --
@@ -520,18 +789,89 @@ BEGIN
   SELECT RAISE(ABORT, 'tenant binding is immutable');
 END;
 
+CREATE TRIGGER relationship_type_before_update
+BEFORE UPDATE ON relationship_type
+FOR EACH ROW
+BEGIN
+  SELECT RAISE(ABORT, 'relationship type is immutable');
+END;
+
+CREATE TRIGGER relationship_type_before_delete
+BEFORE DELETE ON relationship_type
+FOR EACH ROW
+BEGIN
+  SELECT RAISE(ABORT, 'relationship type is immutable');
+END;
+
 CREATE TRIGGER entity_before_update
 BEFORE UPDATE ON entity
 FOR EACH ROW
 BEGIN
-  -- The membership anchor and purposes never change: a new meaning is a new
-  -- purpose.
+  -- The tenant anchor and purposes never change: a new meaning is a new entity.
   SELECT RAISE(ABORT, 'system entity is immutable')
   WHERE OLD.collection IN ('_tenant', '_purposes');
   -- An entity never changes its ID or collection, so no row crosses the
-  -- partition and no entity becomes the membership anchor or a purpose.
+  -- partition and no entity becomes the tenant anchor or a purpose.
   SELECT RAISE(ABORT, 'entity identity is immutable')
   WHERE OLD.id IS NOT NEW.id OR OLD.collection IS NOT NEW.collection;
+END;
+
+CREATE TRIGGER entity_after_update
+AFTER UPDATE OF status, dataJson ON entity
+FOR EACH ROW
+WHEN OLD.status IS NOT NEW.status OR OLD.dataJson IS NOT NEW.dataJson
+BEGIN
+  SELECT RAISE(ABORT, 'last active tenant administrator is required')
+  WHERE OLD.status = 'published'
+    AND NEW.status <> 'published'
+    AND (
+      OLD.id = 'entitlement:member'
+      OR EXISTS (
+        SELECT 1
+        FROM account
+        JOIN account_role role ON role.subject = account.subject
+        JOIN relationship membership
+          ON membership.subjectPersonId = account.personId
+         AND membership.relationType = 'member'
+        WHERE account.kind = 'human'
+          AND role.role = 'tenant_admin'
+          AND membership.entityId = OLD.id
+      )
+    )
+    AND NOT EXISTS (
+      SELECT 1 FROM active_role role
+      JOIN account ON account.subject = role.subject
+      WHERE role.role = 'tenant_admin' AND account.kind = 'human'
+    );
+  SELECT RAISE(ABORT, 'last active tenant contact is required')
+  WHERE OLD.status = 'published'
+    AND NEW.status <> 'published'
+    AND (
+      OLD.id = 'entitlement:member'
+      OR EXISTS (
+        SELECT 1
+        FROM account
+        JOIN account_role role ON role.subject = account.subject
+        JOIN relationship membership
+          ON membership.subjectPersonId = account.personId
+         AND membership.relationType = 'member'
+        WHERE account.kind = 'human'
+          AND role.role = 'tenant_contact'
+          AND membership.entityId = OLD.id
+      )
+    )
+    AND NOT EXISTS (
+      SELECT 1 FROM active_role role
+      JOIN account ON account.subject = role.subject
+      WHERE role.role = 'tenant_contact' AND account.kind = 'human'
+    );
+  -- Entity definitions can change direct or transitive entitlement paths.
+  -- Invalidation is conservative; authorization re-evaluates the live graph.
+  UPDATE account SET version = version + 1;
+  -- Organization names are part of member search.
+  DELETE FROM member_search;
+  INSERT INTO member_search(searchId, searchText)
+  SELECT searchId, searchText FROM member_search_document;
 END;
 
 CREATE TRIGGER entity_before_delete
@@ -539,24 +879,117 @@ BEFORE DELETE ON entity
 FOR EACH ROW
 WHEN OLD.collection IN ('_tenant', '_purposes')
 BEGIN
-  -- The membership anchor and purposes are never deleted, even when nothing
+  -- The tenant anchor and purposes are never deleted, even when nothing
   -- references them. Foreign keys already keep every referenced entity.
   SELECT RAISE(ABORT, 'system entity is immutable');
+END;
+
+CREATE TRIGGER relationship_before_insert
+BEFORE INSERT ON relationship
+FOR EACH ROW
+BEGIN
+  SELECT RAISE(ABORT, 'relationship subject kind is invalid')
+  WHERE EXISTS (
+    SELECT 1 FROM relationship_type type
+    WHERE type.name = NEW.relationType
+      AND (
+        (type.subjectKind = 'person' AND NEW.subjectPersonId IS NULL)
+        OR (type.subjectKind = 'entity' AND NEW.subjectEntityId IS NULL)
+      )
+  );
+  SELECT RAISE(ABORT, 'relationship target collection is invalid')
+  WHERE EXISTS (
+    SELECT 1 FROM relationship_type type
+    WHERE type.name = NEW.relationType
+      AND type.targetCollection IS NOT NULL
+      AND NOT EXISTS (
+        SELECT 1 FROM entity target
+        WHERE target.id = NEW.entityId
+          AND target.collection = type.targetCollection
+      )
+  );
+  SELECT RAISE(ABORT, 'relationship status is invalid')
+  WHERE EXISTS (
+    SELECT 1 FROM relationship_type type
+    WHERE type.name = NEW.relationType
+      AND NOT EXISTS (
+        SELECT 1 FROM json_each(type.statusesJson)
+        WHERE value = NEW.status
+      )
+  );
 END;
 
 CREATE TRIGGER relationship_before_update
 BEFORE UPDATE ON relationship
 FOR EACH ROW
 BEGIN
-  -- A relationship never changes its type or the entity it links to.
-  SELECT RAISE(ABORT, 'relationship type and entity are immutable')
-  WHERE OLD.relationType IS NOT NEW.relationType
-    OR OLD.entityId IS NOT NEW.entityId;
+  -- A relationship never changes its subject, type, target, or provenance.
+  SELECT RAISE(ABORT, 'relationship identity is immutable')
+  WHERE OLD.subjectPersonId IS NOT NEW.subjectPersonId
+    OR OLD.subjectEntityId IS NOT NEW.subjectEntityId
+    OR OLD.relationType IS NOT NEW.relationType
+    OR OLD.entityId IS NOT NEW.entityId
+    OR OLD.source IS NOT NEW.source
+    OR OLD.externalId IS NOT NEW.externalId
+    OR OLD.createdAt IS NOT NEW.createdAt;
+  -- Current state changes exactly once and have append-only transition
+  -- evidence in the same batch.
+  SELECT RAISE(ABORT, 'relationship transition requires version increment')
+  WHERE (
+      OLD.status IS NOT NEW.status
+      OR OLD.startsAt IS NOT NEW.startsAt
+      OR OLD.endsAt IS NOT NEW.endsAt
+      OR OLD.attributesJson IS NOT NEW.attributesJson
+    )
+    AND NEW.version IS NOT OLD.version + 1;
+  SELECT RAISE(ABORT, 'relationship transition requires timestamp')
+  WHERE (
+      OLD.status IS NOT NEW.status
+      OR OLD.startsAt IS NOT NEW.startsAt
+      OR OLD.endsAt IS NOT NEW.endsAt
+      OR OLD.attributesJson IS NOT NEW.attributesJson
+    )
+    AND NEW.updatedAt IS OLD.updatedAt;
+  SELECT RAISE(ABORT, 'relationship transition requires event')
+  WHERE (
+      OLD.status IS NOT NEW.status
+      OR OLD.startsAt IS NOT NEW.startsAt
+      OR OLD.endsAt IS NOT NEW.endsAt
+      OR OLD.attributesJson IS NOT NEW.attributesJson
+    )
+    AND NOT EXISTS (
+      SELECT 1 FROM event
+      WHERE event.relationshipId = NEW.id
+        AND event.fromStatus IS OLD.status
+        AND event.toStatus IS NEW.status
+        AND event.createdAt IS NEW.updatedAt
+    );
+  SELECT RAISE(ABORT, 'relationship version requires transition')
+  WHERE OLD.version IS NOT NEW.version
+    AND OLD.status IS NEW.status
+    AND OLD.startsAt IS NEW.startsAt
+    AND OLD.endsAt IS NEW.endsAt
+    AND OLD.attributesJson IS NEW.attributesJson;
+  SELECT RAISE(ABORT, 'relationship timestamp requires transition')
+  WHERE OLD.updatedAt IS NOT NEW.updatedAt
+    AND OLD.status IS NEW.status
+    AND OLD.startsAt IS NEW.startsAt
+    AND OLD.endsAt IS NEW.endsAt
+    AND OLD.attributesJson IS NEW.attributesJson;
+  SELECT RAISE(ABORT, 'relationship status is invalid')
+  WHERE EXISTS (
+    SELECT 1 FROM relationship_type type
+    WHERE type.name = NEW.relationType
+      AND NOT EXISTS (
+        SELECT 1 FROM json_each(type.statusesJson)
+        WHERE value = NEW.status
+      )
+  );
   -- Memberships and applications stay with their person. A merge requires the
   -- survivor to hold a twin of equal status instead of moving them.
   SELECT RAISE(ABORT, 'governed relationships cannot move')
   WHERE OLD.relationType IN ('member', 'applicant')
-    AND OLD.personId IS NOT NEW.personId;
+    AND OLD.subjectPersonId IS NOT NEW.subjectPersonId;
   -- Approving an application never reactivates a disabled member. ETL loads
   -- of historical approved applications are inserts and are not affected.
   SELECT RAISE(ABORT, 'disabled membership requires explicit reactivation')
@@ -565,25 +998,78 @@ BEGIN
     AND NEW.status = 'approved'
     AND EXISTS (
       SELECT 1 FROM relationship member
-      WHERE member.personId = NEW.personId
+      WHERE member.subjectPersonId = NEW.subjectPersonId
         AND member.relationType = 'member'
         AND member.status = 'disabled'
     );
 END;
 
+CREATE TRIGGER relationship_before_delete
+BEFORE DELETE ON relationship
+FOR EACH ROW
+WHEN OLD.subjectPersonId IS NULL
+  OR NOT EXISTS (
+    SELECT 1 FROM event merge_event
+    WHERE merge_event.action = 'relationship_merged'
+      AND merge_event.relationshipId = OLD.id
+      AND merge_event.personId = OLD.subjectPersonId
+      AND merge_event.actor IS NOT NULL
+      AND json_extract(
+        merge_event.detailsJson, '$.sourcePersonId'
+      ) = OLD.subjectPersonId
+      AND json_extract(
+        merge_event.detailsJson, '$.targetPersonId'
+      ) IS NOT NULL
+      AND json_extract(
+        merge_event.detailsJson, '$.mergeBatchId'
+      ) IS NOT NULL
+  )
+BEGIN
+  -- Ordinary terminal states stay as relationships. Only a person merge may
+  -- retire a person-subject relationship, and only with its immutable audit.
+  SELECT RAISE(ABORT, 'relationship deletion requires merge evidence');
+END;
+
 CREATE TRIGGER relationship_after_insert
 AFTER INSERT ON relationship
 FOR EACH ROW
-WHEN NEW.relationType = 'member'
+WHEN NEW.relationType IN (
+  'member', 'employed_by', 'affiliation', 'sponsor', 'grants'
+)
 BEGIN
-  -- Entitlement freshness.
-  UPDATE account SET version = version + 1 WHERE personId = NEW.personId;
+  -- Person relationships invalidate one account. Entity relationships can
+  -- affect transitive employment/organization grants, so they invalidate the
+  -- tenant graph conservatively.
+  UPDATE account SET version = version + 1
+  WHERE kind = 'human'
+    AND (
+      personId = NEW.subjectPersonId
+      OR NEW.subjectEntityId IS NOT NULL
+    );
+  DELETE FROM member_search
+  WHERE searchId IN (
+    SELECT subject FROM account WHERE personId = NEW.subjectPersonId
+  );
+  INSERT INTO member_search(searchId, searchText)
+  SELECT searchId, searchText
+  FROM member_search_document
+  WHERE searchId IN (
+    SELECT subject FROM account WHERE personId = NEW.subjectPersonId
+  );
 END;
 
 CREATE TRIGGER relationship_after_update
-AFTER UPDATE OF status ON relationship
+AFTER UPDATE OF status, startsAt, endsAt, attributesJson ON relationship
 FOR EACH ROW
-WHEN OLD.relationType = 'member' AND OLD.status IS NOT NEW.status
+WHEN (
+    OLD.status IS NOT NEW.status
+    OR OLD.startsAt IS NOT NEW.startsAt
+    OR OLD.endsAt IS NOT NEW.endsAt
+    OR OLD.attributesJson IS NOT NEW.attributesJson
+  )
+  AND OLD.relationType IN (
+    'member', 'employed_by', 'affiliation', 'sponsor', 'grants'
+  )
 BEGIN
   -- Last-holder rule.
   SELECT RAISE(ABORT, 'last active tenant administrator is required')
@@ -591,25 +1077,74 @@ BEGIN
     AND EXISTS (
       SELECT 1 FROM account
       JOIN account_role role ON role.subject = account.subject
-      WHERE account.personId = OLD.personId AND role.role = 'tenant_admin'
+      LEFT JOIN relationship membership
+        ON membership.subjectPersonId = account.personId
+       AND membership.relationType = 'member'
+      WHERE account.kind = 'human'
+        AND (
+          account.personId = OLD.subjectPersonId
+          OR (
+            OLD.relationType = 'grants'
+            AND OLD.entityId = 'entitlement:member'
+            AND membership.entityId = OLD.subjectEntityId
+          )
+        )
+        AND role.role = 'tenant_admin'
     )
-    AND NOT EXISTS (SELECT 1 FROM active_role WHERE role = 'tenant_admin');
+    AND NOT EXISTS (
+      SELECT 1 FROM active_role role
+      JOIN account ON account.subject = role.subject
+      WHERE role.role = 'tenant_admin' AND account.kind = 'human'
+    );
   SELECT RAISE(ABORT, 'last active tenant contact is required')
   WHERE OLD.status = 'active'
     AND EXISTS (
       SELECT 1 FROM account
       JOIN account_role role ON role.subject = account.subject
-      WHERE account.personId = OLD.personId AND role.role = 'tenant_contact'
+      LEFT JOIN relationship membership
+        ON membership.subjectPersonId = account.personId
+       AND membership.relationType = 'member'
+      WHERE account.kind = 'human'
+        AND (
+          account.personId = OLD.subjectPersonId
+          OR (
+            OLD.relationType = 'grants'
+            AND OLD.entityId = 'entitlement:member'
+            AND membership.entityId = OLD.subjectEntityId
+          )
+        )
+        AND role.role = 'tenant_contact'
     )
-    AND NOT EXISTS (SELECT 1 FROM active_role WHERE role = 'tenant_contact');
+    AND NOT EXISTS (
+      SELECT 1 FROM active_role role
+      JOIN account ON account.subject = role.subject
+      WHERE role.role = 'tenant_contact' AND account.kind = 'human'
+    );
   -- Entitlement freshness.
-  UPDATE account SET version = version + 1 WHERE personId = NEW.personId;
+  UPDATE account SET version = version + 1
+  WHERE kind = 'human'
+    AND (
+      personId = NEW.subjectPersonId
+      OR NEW.subjectEntityId IS NOT NULL
+    );
+  DELETE FROM member_search
+  WHERE searchId IN (
+    SELECT subject FROM account WHERE personId = NEW.subjectPersonId
+  );
+  INSERT INTO member_search(searchId, searchText)
+  SELECT searchId, searchText
+  FROM member_search_document
+  WHERE searchId IN (
+    SELECT subject FROM account WHERE personId = NEW.subjectPersonId
+  );
 END;
 
 CREATE TRIGGER relationship_after_delete
 AFTER DELETE ON relationship
 FOR EACH ROW
-WHEN OLD.relationType = 'member'
+WHEN OLD.relationType IN (
+  'member', 'employed_by', 'affiliation', 'sponsor', 'grants'
+)
 BEGIN
   -- Last-holder rule, checked before the roles are released below.
   SELECT RAISE(ABORT, 'last active tenant administrator is required')
@@ -617,22 +1152,57 @@ BEGIN
     AND EXISTS (
       SELECT 1 FROM account
       JOIN account_role role ON role.subject = account.subject
-      WHERE account.personId = OLD.personId AND role.role = 'tenant_admin'
+      WHERE account.kind = 'human'
+        AND account.personId = OLD.subjectPersonId
+        AND role.role = 'tenant_admin'
     )
-    AND NOT EXISTS (SELECT 1 FROM active_role WHERE role = 'tenant_admin');
+    AND NOT EXISTS (
+      SELECT 1 FROM active_role role
+      JOIN account ON account.subject = role.subject
+      WHERE role.role = 'tenant_admin' AND account.kind = 'human'
+    );
   SELECT RAISE(ABORT, 'last active tenant contact is required')
   WHERE OLD.status = 'active'
     AND EXISTS (
       SELECT 1 FROM account
       JOIN account_role role ON role.subject = account.subject
-      WHERE account.personId = OLD.personId AND role.role = 'tenant_contact'
+      WHERE account.kind = 'human'
+        AND account.personId = OLD.subjectPersonId
+        AND role.role = 'tenant_contact'
     )
-    AND NOT EXISTS (SELECT 1 FROM active_role WHERE role = 'tenant_contact');
-  -- Roles live and die with the membership.
+    AND NOT EXISTS (
+      SELECT 1 FROM active_role role
+      JOIN account ON account.subject = role.subject
+      WHERE role.role = 'tenant_contact' AND account.kind = 'human'
+    );
+  -- Human roles live and die with effective membership.
   DELETE FROM account_role
-  WHERE subject IN (SELECT subject FROM account WHERE personId = OLD.personId);
+  WHERE subject IN (
+    SELECT subject FROM account
+    WHERE kind = 'human'
+      AND personId = OLD.subjectPersonId
+      AND NOT EXISTS (
+        SELECT 1 FROM effective_membership member
+        WHERE member.subject = account.subject
+      )
+  );
   -- Entitlement freshness.
-  UPDATE account SET version = version + 1 WHERE personId = OLD.personId;
+  UPDATE account SET version = version + 1
+  WHERE kind = 'human'
+    AND (
+      personId = OLD.subjectPersonId
+      OR OLD.subjectEntityId IS NOT NULL
+    );
+  DELETE FROM member_search
+  WHERE searchId IN (
+    SELECT subject FROM account WHERE personId = OLD.subjectPersonId
+  );
+  INSERT INTO member_search(searchId, searchText)
+  SELECT searchId, searchText
+  FROM member_search_document
+  WHERE searchId IN (
+    SELECT subject FROM account WHERE personId = OLD.subjectPersonId
+  );
 END;
 
 CREATE TRIGGER account_role_before_update
@@ -647,14 +1217,23 @@ CREATE TRIGGER account_role_after_insert
 AFTER INSERT ON account_role
 FOR EACH ROW
 BEGIN
-  -- A role needs a membership to live and die with.
+  -- Human roles need an effective membership.
   SELECT RAISE(ABORT, 'account roles require a membership')
-  WHERE NOT EXISTS (
+  WHERE EXISTS (
     SELECT 1 FROM account
-    JOIN relationship member
-      ON member.personId = account.personId
-     AND member.relationType = 'member'
     WHERE account.subject = NEW.subject
+      AND account.kind = 'human'
+  ) AND NOT EXISTS (
+    SELECT 1 FROM effective_membership member
+    WHERE member.subject = NEW.subject
+  );
+  -- Operator identities are break-glass only.
+  SELECT RAISE(ABORT, 'operator role is not allowed')
+  WHERE EXISTS (
+    SELECT 1 FROM account
+    WHERE account.subject = NEW.subject
+      AND account.kind = 'operator'
+      AND NEW.role NOT IN ('tenant_admin', 'tenant_contact')
   );
   -- Entitlement freshness.
   UPDATE account SET version = version + 1 WHERE subject = NEW.subject;
@@ -669,24 +1248,26 @@ BEGIN
   WHERE OLD.role = 'tenant_admin'
     AND EXISTS (
       SELECT 1 FROM account
-      JOIN relationship member
-        ON member.personId = account.personId
-       AND member.relationType = 'member'
-       AND member.status = 'active'
-      WHERE account.subject = OLD.subject
+      JOIN effective_membership member ON member.subject = account.subject
+      WHERE account.subject = OLD.subject AND account.kind = 'human'
     )
-    AND NOT EXISTS (SELECT 1 FROM active_role WHERE role = 'tenant_admin');
+    AND NOT EXISTS (
+      SELECT 1 FROM active_role role
+      JOIN account ON account.subject = role.subject
+      WHERE role.role = 'tenant_admin' AND account.kind = 'human'
+    );
   SELECT RAISE(ABORT, 'last active tenant contact is required')
   WHERE OLD.role = 'tenant_contact'
     AND EXISTS (
       SELECT 1 FROM account
-      JOIN relationship member
-        ON member.personId = account.personId
-       AND member.relationType = 'member'
-       AND member.status = 'active'
-      WHERE account.subject = OLD.subject
+      JOIN effective_membership member ON member.subject = account.subject
+      WHERE account.subject = OLD.subject AND account.kind = 'human'
     )
-    AND NOT EXISTS (SELECT 1 FROM active_role WHERE role = 'tenant_contact');
+    AND NOT EXISTS (
+      SELECT 1 FROM active_role role
+      JOIN account ON account.subject = role.subject
+      WHERE role.role = 'tenant_contact' AND account.kind = 'human'
+    );
   -- Entitlement freshness.
   UPDATE account SET version = version + 1 WHERE subject = OLD.subject;
 END;
@@ -702,24 +1283,57 @@ BEGIN
 END;
 
 CREATE TRIGGER account_after_update
-AFTER UPDATE OF email, displayName, personId ON account
+AFTER UPDATE OF email, displayName, personId, kind ON account
 FOR EACH ROW
 WHEN OLD.email IS NOT NEW.email
   OR OLD.displayName IS NOT NEW.displayName
   OR OLD.personId IS NOT NEW.personId
+  OR OLD.kind IS NOT NEW.kind
 BEGIN
-  -- An account keeps its roles only when it moves between people whose
-  -- memberships have the same status, so a move never grants, revokes, or
-  -- orphans a role.
+  -- A role-bearing human account can move only to another effective member.
+  -- Raw member status is insufficient because the destination plan might not
+  -- grant entitlement:member.
   SELECT RAISE(ABORT, 'account roles require a matching membership')
-  WHERE OLD.personId IS NOT NEW.personId
+  WHERE (OLD.personId IS NOT NEW.personId OR OLD.kind IS NOT NEW.kind)
+    AND NEW.kind = 'human'
     AND EXISTS (SELECT 1 FROM account_role WHERE subject = NEW.subject)
-    AND (
-      SELECT status FROM relationship
-      WHERE personId = OLD.personId AND relationType = 'member'
-    ) IS NOT (
-      SELECT status FROM relationship
-      WHERE personId = NEW.personId AND relationType = 'member'
+    AND NOT EXISTS (
+      SELECT 1 FROM effective_membership member
+      WHERE member.subject = NEW.subject
+    );
+  -- Operator transitions cannot retain non-break-glass roles.
+  SELECT RAISE(ABORT, 'operator role is not allowed')
+  WHERE NEW.kind = 'operator'
+    AND EXISTS (
+      SELECT 1 FROM account_role role
+      WHERE role.subject = NEW.subject
+        AND role.role NOT IN ('tenant_admin', 'tenant_contact')
+    );
+  -- Converting a human admin/contact to an operator cannot remove the final
+  -- human holder. Operator roles intentionally do not satisfy this check.
+  SELECT RAISE(ABORT, 'last active tenant administrator is required')
+  WHERE OLD.kind = 'human'
+    AND NEW.kind = 'operator'
+    AND EXISTS (
+      SELECT 1 FROM account_role role
+      WHERE role.subject = OLD.subject AND role.role = 'tenant_admin'
+    )
+    AND NOT EXISTS (
+      SELECT 1 FROM active_role role
+      JOIN account ON account.subject = role.subject
+      WHERE role.role = 'tenant_admin' AND account.kind = 'human'
+    );
+  SELECT RAISE(ABORT, 'last active tenant contact is required')
+  WHERE OLD.kind = 'human'
+    AND NEW.kind = 'operator'
+    AND EXISTS (
+      SELECT 1 FROM account_role role
+      WHERE role.subject = OLD.subject AND role.role = 'tenant_contact'
+    )
+    AND NOT EXISTS (
+      SELECT 1 FROM active_role role
+      JOIN account ON account.subject = role.subject
+      WHERE role.role = 'tenant_contact' AND account.kind = 'human'
     );
   -- Entitlement freshness.
   UPDATE account SET version = version + 1 WHERE subject = NEW.subject;
@@ -794,13 +1408,34 @@ BEGIN
 END;
 
 CREATE TRIGGER payment_before_update
-BEFORE UPDATE OF provider, providerPaymentId ON payment
+BEFORE UPDATE ON payment
 FOR EACH ROW
-WHEN OLD.provider IS NOT NEW.provider
-  OR OLD.providerPaymentId IS NOT NEW.providerPaymentId
 BEGIN
   -- A payment never changes which provider payment it describes.
-  SELECT RAISE(ABORT, 'payment ledger is append-only');
+  SELECT RAISE(ABORT, 'payment identity is immutable')
+  WHERE OLD.provider IS NOT NEW.provider
+    OR OLD.providerPaymentId IS NOT NEW.providerPaymentId
+    OR OLD.createdAt IS NOT NEW.createdAt;
+  -- Owner and reconciliation changes are append-only audited.
+  SELECT RAISE(ABORT, 'payment mapping requires event')
+  WHERE (
+      OLD.personId IS NOT NEW.personId
+      OR OLD.relationshipId IS NOT NEW.relationshipId
+      OR OLD.providerCustomerId IS NOT NEW.providerCustomerId
+      OR OLD.paymentType IS NOT NEW.paymentType
+      OR OLD.reconciliationStatus IS NOT NEW.reconciliationStatus
+      OR OLD.matchMethod IS NOT NEW.matchMethod
+      OR OLD.referenceJson IS NOT NEW.referenceJson
+      OR OLD.updatedAt IS NOT NEW.updatedAt
+    )
+    AND NOT EXISTS (
+      SELECT 1 FROM event
+      WHERE event.paymentId = NEW.id
+        AND event.action IN (
+          'payment_reconciled', 'payment_merge_linked', 'person_merged'
+        )
+        AND event.createdAt IS NEW.updatedAt
+    );
 END;
 
 CREATE TRIGGER payment_before_delete
@@ -808,12 +1443,41 @@ BEFORE DELETE ON payment
 FOR EACH ROW
 BEGIN
   -- A payment is never deleted.
-  SELECT RAISE(ABORT, 'payment ledger is append-only');
+  SELECT RAISE(ABORT, 'payment identity is immutable');
+END;
+
+CREATE TRIGGER payment_event_before_insert
+BEFORE INSERT ON payment_event
+FOR EACH ROW
+WHEN EXISTS (
+  SELECT 1 FROM payment_event
+  WHERE paymentId = NEW.paymentId AND currency IS NOT NEW.currency
+)
+BEGIN
+  -- A payment ledger never mixes currencies.
+  SELECT RAISE(ABORT, 'payment ledger currency is immutable');
+END;
+
+CREATE TRIGGER payment_event_before_update
+BEFORE UPDATE ON payment_event
+FOR EACH ROW
+BEGIN
+  -- Monetary evidence is immutable.
+  SELECT RAISE(ABORT, 'payment event ledger is append-only');
+END;
+
+CREATE TRIGGER payment_event_before_delete
+BEFORE DELETE ON payment_event
+FOR EACH ROW
+BEGIN
+  -- Monetary evidence is never deleted.
+  SELECT RAISE(ABORT, 'payment event ledger is append-only');
 END;
 
 -- Seeds ----------------------------------------------------------------------
 
--- `tenant` anchors membership. Purposes anchor consent; dataJson.default is
+-- `tenant` anchors applications. Entitlements and benefit grants determine
+-- membership and derived access. Purposes anchor consent; dataJson.default is
 -- the effective status when a person has no consent relationship. Contact
 -- topics start as Norm's defaults, routed to tenant contacts; tenants edit,
 -- reorder, replace, or remove them.
@@ -823,6 +1487,8 @@ WITH seed(id, collection, dataJson) AS (
     ('purpose:directory_listing', '_purposes', '{"default":"withdrawn"}'),
     ('purpose:marketing', '_purposes', '{"default":"withdrawn"}'),
     ('purpose:sale_or_share', '_purposes', '{"default":"granted"}'),
+    ('entitlement:member', '_entitlements',
+      '{"displayName":"Member","administrative":false}'),
     ('contact:general', '_contact_topics',
       '{"displayName":"General inquiry","sortOrder":0,"mode":"tenant_contacts"}'),
     ('contact:sponsorship', '_contact_topics',
@@ -841,3 +1507,43 @@ SELECT id, collection, 'published', dataJson, 1,
   strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), strftime('%Y-%m-%dT%H:%M:%fZ', 'now'),
   'system'
 FROM seed;
+
+WITH relationship_seed(
+  name, subjectKind, targetCollection, statusesJson
+) AS (
+  VALUES
+    ('applicant', 'person', '_tenant',
+      '["pending","approved","rejected"]'),
+    ('member', 'person', 'membership_plans',
+      '["pending","active","expired","disabled"]'),
+    ('membership_interest', 'person', 'membership_plans',
+      '["active","ended"]'),
+    ('consent', 'person', '_purposes',
+      '["granted","withdrawn"]'),
+    ('subscribed', 'person', NULL,
+      '["pending","active","unsubscribed","suppressed"]'),
+    ('employed_by', 'person', 'companies',
+      '["active","leave","former","ended"]'),
+    ('affiliation', 'person', 'companies',
+      '["active","leave","former","ended"]'),
+    ('company_contact', 'person', 'companies',
+      '["active","former"]'),
+    ('company_billing_contact', 'person', 'companies',
+      '["active","former"]'),
+    ('sponsor', 'either', 'sponsorships',
+      '["pending_payment","paid_in_full","active","expired","cancelled"]'),
+    ('sponsor_contact', 'person', 'sponsorships',
+      '["active","former"]'),
+    ('event_attendee', 'person', 'events',
+      '["pending","registered","waitlisted","checked_in","attended","no_show","cancelled"]'),
+    ('grants', 'entity', '_entitlements',
+      '["active","revoked"]'),
+    ('handles', 'person', '_contact_topics',
+      '["active","inactive"]')
+)
+INSERT INTO relationship_type (
+  name, subjectKind, targetCollection, statusesJson, createdAt
+)
+SELECT name, subjectKind, targetCollection, statusesJson,
+  strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+FROM relationship_seed;
