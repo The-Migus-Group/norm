@@ -1,5 +1,6 @@
 import type { VerifiedIdentity } from "./auth.js";
 import { constantTimeSecretEqual, sha256Base64Url } from "./internal-identity.js";
+import { syncCommunicationProjection } from "./membership.js";
 
 export type PersonStatus = "active" | "merged" | "suppressed" | "erased";
 export type PersonEmailStatus =
@@ -810,7 +811,7 @@ export async function createOrUpdateRelationship(
     if (input.status !== "candidate" && input.status !== "pending") {
       await cancelPendingRelationshipActions(database, issuer, existing.id);
     }
-    await syncMembershipCommunicationProjection(
+    await syncCommunicationProjection(
       database,
       issuer,
       existing.personId,
@@ -851,7 +852,7 @@ export async function createOrUpdateRelationship(
     input.status,
     input.attributes,
   );
-  await syncMembershipCommunicationProjection(
+  await syncCommunicationProjection(
     database,
     issuer,
     input.personId,
@@ -904,7 +905,7 @@ export async function transitionRelationship(
   if (input.status !== "candidate" && input.status !== "pending") {
     await cancelPendingRelationshipActions(database, issuer, relationshipId);
   }
-  await syncMembershipCommunicationProjection(
+  await syncCommunicationProjection(
     database,
     issuer,
     relationship.personId,
@@ -1565,49 +1566,6 @@ async function cancelPendingRelationshipActions(
   ]);
 }
 
-async function syncMembershipCommunicationProjection(
-  database: D1Database,
-  issuer: string,
-  personId: string,
-  relationType: string,
-): Promise<void> {
-  if (
-    relationType !== "newsletter_subscriber" &&
-    relationType !== "jobs_email_subscriber"
-  ) return;
-  const now = new Date().toISOString();
-  await database.prepare(
-    `UPDATE member_profile
-     SET newsletter = CASE WHEN EXISTS (
-           SELECT 1
-           FROM person_relationship
-           WHERE person_relationship.issuer = member_profile.issuer
-             AND person_relationship.personId = ?
-             AND person_relationship.relationType = 'newsletter_subscriber'
-             AND person_relationship.status = 'active'
-             AND person_relationship.supersededById IS NULL
-         ) THEN 1 ELSE 0 END,
-         jobBoardEmail = CASE WHEN EXISTS (
-           SELECT 1
-           FROM person_relationship
-           WHERE person_relationship.issuer = member_profile.issuer
-             AND person_relationship.personId = ?
-             AND person_relationship.relationType = 'jobs_email_subscriber'
-             AND person_relationship.status = 'active'
-             AND person_relationship.supersededById IS NULL
-         ) THEN 1 ELSE 0 END,
-         updatedAt = ?
-     WHERE issuer = ? AND EXISTS (
-       SELECT 1
-       FROM person_identifier identifier
-       WHERE identifier.issuer = member_profile.issuer
-         AND identifier.personId = ?
-         AND identifier.namespace = 'idp'
-         AND identifier.externalId = member_profile.subject
-         AND identifier.status = 'active'
-     )`,
-  ).bind(personId, personId, now, issuer, personId).run();
-}
 
 async function requirePersonEmail(
   database: D1Database,
@@ -1767,7 +1725,7 @@ async function consumePersonAction(
     ),
   ]);
   if (consumed.meta.changes !== 1) throw new PersonActionInvalidError();
-  await syncMembershipCommunicationProjection(
+  await syncCommunicationProjection(
     database,
     issuer,
     personId,
