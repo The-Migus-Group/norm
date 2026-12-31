@@ -1,6 +1,9 @@
 import type { VerifiedIdentity } from "./auth.js";
 import { constantTimeSecretEqual, sha256Base64Url } from "./internal-identity.js";
-import { syncCommunicationProjection } from "./membership.js";
+import {
+  syncCommunicationProjection,
+  syncCommunicationProjectionForPerson,
+} from "./membership.js";
 
 export type PersonStatus = "active" | "merged" | "suppressed" | "erased";
 export type PersonEmailStatus =
@@ -932,9 +935,7 @@ export async function mergePeople(
   const source = await readCanonicalPerson(database, issuer, sourcePersonId);
   const target = await readCanonicalPerson(database, issuer, targetPersonId);
   if (source.id === target.id) return target;
-  if (source.status !== "active" || target.status !== "active") {
-    throw new PersonMergeConflictError();
-  }
+  if (source.status !== "active" || target.status !== "active") throw new PersonMergeConflictError();
   const now = new Date().toISOString();
   const mergedAttributes = mergedPersonAttributes(source, target);
   await database.prepare(
@@ -1070,6 +1071,7 @@ export async function mergePeople(
       now,
     ),
   ]);
+  await syncCommunicationProjectionForPerson(database, issuer, target.id);
   return readPerson(database, issuer, target.id);
 }
 

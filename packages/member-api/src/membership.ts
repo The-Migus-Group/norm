@@ -348,6 +348,14 @@ export async function syncCommunicationProjection(
     relationType !== "newsletter_subscriber" &&
     relationType !== "jobs_email_subscriber"
   ) return;
+  await syncCommunicationProjectionForPerson(database, issuer, personId);
+}
+
+export async function syncCommunicationProjectionForPerson(
+  database: D1Database,
+  issuer: string,
+  personId: string,
+): Promise<void> {
   const now = new Date().toISOString();
   await database.prepare(
     `UPDATE member_profile
