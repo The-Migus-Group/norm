@@ -299,7 +299,7 @@ export async function hasActiveCommunicationSubscription(
   return row !== null;
 }
 
-function communicationProjectionStatement(
+export function communicationProjectionStatement(
   database: D1Database,
   issuer: string,
   subject: string,
@@ -336,6 +336,58 @@ function communicationProjectionStatement(
      ) THEN 1 ELSE 0 END
      WHERE issuer = ? AND subject = ?`,
   ).bind(issuer, subject);
+}
+
+export async function syncCommunicationProjection(
+  database: D1Database,
+  issuer: string,
+  personId: string,
+  relationType: string,
+): Promise<void> {
+  if (
+    relationType !== "newsletter_subscriber" &&
+    relationType !== "jobs_email_subscriber"
+  ) return;
+  await syncCommunicationProjectionForPerson(database, issuer, personId);
+}
+
+export async function syncCommunicationProjectionForPerson(
+  database: D1Database,
+  issuer: string,
+  personId: string,
+): Promise<void> {
+  const now = new Date().toISOString();
+  await database.prepare(
+    `UPDATE member_profile
+     SET newsletter = CASE WHEN EXISTS (
+           SELECT 1
+           FROM person_relationship
+           WHERE person_relationship.issuer = member_profile.issuer
+             AND person_relationship.personId = ?
+             AND person_relationship.relationType = 'newsletter_subscriber'
+             AND person_relationship.status = 'active'
+             AND person_relationship.supersededById IS NULL
+         ) THEN 1 ELSE 0 END,
+         jobBoardEmail = CASE WHEN EXISTS (
+           SELECT 1
+           FROM person_relationship
+           WHERE person_relationship.issuer = member_profile.issuer
+             AND person_relationship.personId = ?
+             AND person_relationship.relationType = 'jobs_email_subscriber'
+             AND person_relationship.status = 'active'
+             AND person_relationship.supersededById IS NULL
+         ) THEN 1 ELSE 0 END,
+         updatedAt = ?
+     WHERE issuer = ? AND EXISTS (
+       SELECT 1
+       FROM person_identifier identifier
+       WHERE identifier.issuer = member_profile.issuer
+         AND identifier.personId = ?
+         AND identifier.namespace = 'idp'
+         AND identifier.externalId = member_profile.subject
+         AND identifier.status = 'active'
+     )`,
+  ).bind(personId, personId, now, issuer, personId).run();
 }
 
 export async function upsertMemberProfile(
