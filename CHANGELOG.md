@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.19.4](https://github.com/The-Migus-Group/norm/compare/v0.19.3...v0.19.4) (2026-12-31)
+
+
+### Bug Fixes
+
+* harden communication projections and patched dependencies ([#53](https://github.com/The-Migus-Group/norm/issues/53)) ([a0a76b1](https://github.com/The-Migus-Group/norm/commit/a0a76b1c5136f88a80ce75847c1fe02ca89f8db7))
+
 ## [0.19.3](https://github.com/The-Migus-Group/norm/compare/v0.19.2...v0.19.3) (2026-12-28)
 
 
