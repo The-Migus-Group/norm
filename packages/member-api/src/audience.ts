@@ -725,8 +725,7 @@ function registerAudienceCoreRoutes(
         parsed.data.sourcePersonId,
         c.req.param("personId"),
         {
-          actorSubject: c.get("identity").sub,
-          reason: parsed.data.reason,
+          actorSubject: c.get("identity").sub, reason: parsed.data.reason, tenantId: c.env.TENANT_ID,
         },
       );
       await auditPersonAction(

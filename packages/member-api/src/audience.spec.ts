@@ -5,7 +5,12 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { AuthenticationError } from "./auth.js";
 import { TurnstileRejected } from "./contact.js";
 import type { PersonEmailDispatchMessage } from "./audience.js";
-import { mergePeople } from "./people.js";
+import {
+  mergePeople,
+  PersonMergeConflictError,
+  PersonNotFoundError,
+  readCanonicalPerson,
+} from "./people.js";
 import { createApp } from "./worker.js";
 
 function sqliteDatabase(): D1Database {
@@ -935,6 +940,60 @@ describe("person-centered audience lifecycle", () => {
       jobBoardEmail: 1,
       newsletter: 1,
     });
+
+    await database.prepare(
+      `UPDATE member_profile
+       SET jobBoardEmail = 0, newsletter = 0
+       WHERE issuer = ? AND subject = 'target-subject'`,
+    ).bind(issuer).run();
+    await mergePeople(database, issuer, "source-person", "target-person", {
+      reason: "duplicate_retry",
+    });
+    expect(await database.prepare(
+      `SELECT jobBoardEmail, newsletter
+       FROM member_profile
+       WHERE issuer = ? AND subject = 'target-subject'`,
+    ).bind(issuer).first()).toEqual({
+      jobBoardEmail: 1,
+      newsletter: 1,
+    });
+  });
+
+  it("rejects cross-tenant person merges and canonical tenant mismatches", async () => {
+    const database = sqliteDatabase();
+    const now = "2026-01-01T00:00:00.000Z";
+    for (const [personId, tenantId] of [
+      ["source-person", "tenant-a"],
+      ["target-person", "tenant-b"],
+    ] as const) {
+      await database.prepare(
+        `INSERT INTO person (
+           id, issuer, tenantId, displayName, status, attributesJson, source,
+           createdAt, updatedAt
+         ) VALUES (?, ?, ?, ?, 'active', '{}', 'test', ?, ?)`,
+      ).bind(personId, issuer, tenantId, personId, now, now).run();
+    }
+
+    await expect(mergePeople(
+      database,
+      issuer,
+      "source-person",
+      "target-person",
+      { reason: "duplicate", tenantId: "tenant-a" },
+    )).rejects.toBeInstanceOf(PersonMergeConflictError);
+    await expect(readCanonicalPerson(
+      database,
+      issuer,
+      "source-person",
+      "tenant-b",
+    )).rejects.toBeInstanceOf(PersonNotFoundError);
+    await expect(mergePeople(
+      database,
+      issuer,
+      "target-person",
+      "target-person",
+      { reason: "duplicate", tenantId: "tenant-a" },
+    )).rejects.toBeInstanceOf(PersonNotFoundError);
   });
 
   it("fails closed for missing rate-limit configuration and rejected Turnstile", async () => {

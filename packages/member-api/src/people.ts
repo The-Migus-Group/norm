@@ -917,6 +917,26 @@ export async function transitionRelationship(
   return requireRelationship(database, issuer, relationshipId);
 }
 
+function assertMergeTenantBoundary(
+  source: PersonRecord,
+  target: PersonRecord,
+  tenantId?: string,
+): void {
+  if (source.tenantId !== target.tenantId) throw new PersonMergeConflictError();
+  if (tenantId && (source.tenantId !== tenantId || target.tenantId !== tenantId)) {
+    throw new PersonMergeConflictError();
+  }
+}
+
+async function repairCommunicationProjectionAndReadPerson(
+  database: D1Database,
+  issuer: string,
+  personId: string,
+): Promise<PersonRecord> {
+  await syncCommunicationProjectionForPerson(database, issuer, personId);
+  return readPerson(database, issuer, personId);
+}
+
 export async function mergePeople(
   database: D1Database,
   issuer: string,
@@ -925,16 +945,14 @@ export async function mergePeople(
   input: {
     actorSubject?: string | null;
     reason: string;
+    tenantId?: string;
   },
 ): Promise<PersonRecord> {
-  if (sourcePersonId === targetPersonId) return readPerson(
-    database,
-    issuer,
-    targetPersonId,
-  );
+  if (sourcePersonId === targetPersonId) { const person = await readCanonicalPerson(database, issuer, targetPersonId, input.tenantId); return repairCommunicationProjectionAndReadPerson(database, issuer, person.id); }
   const source = await readCanonicalPerson(database, issuer, sourcePersonId);
   const target = await readCanonicalPerson(database, issuer, targetPersonId);
-  if (source.id === target.id) return target;
+  assertMergeTenantBoundary(source, target, input.tenantId);
+  if (source.id === target.id) return repairCommunicationProjectionAndReadPerson(database, issuer, target.id);
   if (source.status !== "active" || target.status !== "active") throw new PersonMergeConflictError();
   const now = new Date().toISOString();
   const mergedAttributes = mergedPersonAttributes(source, target);
@@ -1597,13 +1615,7 @@ export async function readCanonicalPerson(
     visited.add(person.id);
     person = await readPerson(database, issuer, person.mergedIntoId);
   }
-  if (tenantId && person.tenantId !== tenantId) {
-    await database.prepare(
-      `UPDATE person SET tenantId = ?, updatedAt = ?
-       WHERE issuer = ? AND id = ?`,
-    ).bind(tenantId, new Date().toISOString(), issuer, person.id).run();
-    person = await readPerson(database, issuer, person.id);
-  }
+  if (tenantId && person.tenantId !== tenantId) throw new PersonNotFoundError();
   return person;
 }
 
